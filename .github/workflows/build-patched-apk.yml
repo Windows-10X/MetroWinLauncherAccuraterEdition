@@ -1,0 +1,23 @@
+name: Build patched APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply the patch
+        run: git apply MetroWinLauncher-wp-statusbar.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      # The .mod id suffix installs next to the original launcher instead of replacing it (a different signing key cannot update it).
+      - run: ./gradlew assembleDebug -PidSuffix=.mod
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MetroWinLauncher-patched-apk
+          path: app/build/outputs/apk/debug/*.apk
