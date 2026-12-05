@@ -1,0 +1,578 @@
+diff --git a/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt b/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
+index 8f9c37b..9b0419f 100644
+--- a/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
++++ b/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
+@@ -846,6 +846,12 @@ internal class NavBarOverlay(private val service: AccessibilityService) {
+                     p.points.forEachIndexed { i, (x, y) -> if (i == 0) path.moveTo(cx + x * s, cy + y * s) else path.lineTo(cx + x * s, cy + y * s) }
+                     canvas.drawPath(path, line)
+                 }
++                is NavGlyphs.Poly -> {
++                    path.rewind()
++                    p.points.forEachIndexed { i, (x, y) -> if (i == 0) path.moveTo(cx + x * s, cy + y * s) else path.lineTo(cx + x * s, cy + y * s) }
++                    path.close()
++                    canvas.drawPath(path, fill)
++                }
+             }
+         }
+ 
+diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/LauncherPage.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/LauncherPage.kt
+new file mode 100644
+index 0000000..415d4b8
+--- /dev/null
++++ b/app/src/main/java/com/metrowin/launcher/systemsettings/LauncherPage.kt
+@@ -0,0 +1,80 @@
++package com.metrowin.launcher.systemsettings
++
++import android.content.Context
++import android.content.Intent
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.width
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import com.metrowin.launcher.MainActivity
++import com.metrowin.launcher.ui.anim.metroPress
++import com.metrowin.launcher.ui.components.GlyphIcon
++import com.metrowin.launcher.ui.components.MetroText
++import com.metrowin.launcher.ui.components.MetroType
++import com.metrowin.launcher.ui.settings.SettingsCategory
++import com.metrowin.launcher.ui.theme.LocalMetroColors
++import com.metrowin.launcher.ui.theme.LocalStyle
++import com.metrowin.launcher.ui.theme.litFill
++import com.metrowin.launcher.ui.theme.onAccent
++import java.util.Locale
++
++/**
++ * The launcher's own settings as one more page of the settings of the phone, as the "applications" list sits beside "system" in the Settings of
++ * Windows Phone 8: the same big lowercase names, an icon and a grey line under each. A touch opens that category of the launcher's settings
++ * (look, start, status bar, navigation bar, icons, apps...), where the icons of the apps can be changed and apps hidden.
++ */
++@Composable
++internal fun LauncherPage() {
++    val context = LocalContext.current
++    val colors = LocalMetroColors.current
++    Column(Modifier.fillMaxWidth().testTag("ss:launcher")) {
++        SettingsCategory.entries.forEach { category ->
++            Row(
++                Modifier
++                    .fillMaxWidth()
++                    .testTag("ss:launcher:${category.name}")
++                    .metroPress(onClick = { openLauncherSettings(context, category) })
++                    .padding(vertical = 8.dp),
++                verticalAlignment = Alignment.CenterVertically,
++            ) {
++                Box(Modifier.size(56.dp).litFill(false), contentAlignment = Alignment.Center) {
++                    GlyphIcon(category.glyph, 34.dp, color = onAccent())
++                }
++                Spacer(Modifier.width(16.dp))
++                Column(Modifier.weight(1f)) {
++                    val title = stringResource(category.title)
++                    MetroText(if (LocalStyle.current.isClassic) title.lowercase(Locale.getDefault()) else title, size = 34.sp, maxLines = Int.MAX_VALUE, lineHeight = 38.sp)
++                    MetroText(
++                        stringResource(category.description),
++                        size = MetroType.Note, weight = FontWeight.Normal, color = colors.subtle, lineHeight = 19.sp, maxLines = Int.MAX_VALUE,
++                    )
++                }
++            }
++        }
++    }
++}
++
++/** Starts the launcher on the first page of [category] of its settings. */
++private fun openLauncherSettings(context: Context, category: SettingsCategory) {
++    runCatching {
++        context.startActivity(
++            Intent(context, MainActivity::class.java)
++                .putExtra(MainActivity.EXTRA_SETTINGS, true)
++                .putExtra(MainActivity.EXTRA_SETTINGS_PAGE, category.pages.first().name)
++                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
++        )
++    }
++}
+diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/SettingsLogic.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/SettingsLogic.kt
+index c0ba342..db1b493 100644
+--- a/app/src/main/java/com/metrowin/launcher/systemsettings/SettingsLogic.kt
++++ b/app/src/main/java/com/metrowin/launcher/systemsettings/SettingsLogic.kt
+@@ -5,14 +5,14 @@ import java.util.TimeZone
+ import kotlin.math.abs
+ 
+ /** The pages of the app, in the order the pivot shows them. */
+-internal enum class Page { Wifi, Cellular, Bluetooth, DateTime, Sounds, Display, System, Info }
++internal enum class Page { Wifi, Cellular, Bluetooth, DateTime, Sounds, Display, System, Info, Launcher }
+ 
+ /** Plain rules of the screens, apart from Android so they can be tested. */
+ internal object SettingsLogic {
+     /** The pages for the options in use: the reduced set (no Shizuku) only has what public APIs can read or change. */
+     fun pages(reduced: Boolean, more: Boolean): List<Page> = when {
+         reduced -> listOf(Page.Sounds, Page.Info)
+-        more -> Page.entries - Page.Info
++        more -> Page.entries - Page.Info - Page.Launcher
+         else -> listOf(Page.Wifi, Page.Cellular, Page.Bluetooth, Page.DateTime, Page.Sounds)
+     }
+ 
+diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsScreen.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsScreen.kt
+index 357df40..295cc47 100644
+--- a/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsScreen.kt
++++ b/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsScreen.kt
+@@ -50,6 +50,7 @@ private fun Page.title(): Int = when (this) {
+     Page.Display -> R.string.ssx_page_display
+     Page.System -> R.string.ssx_page_system
+     Page.Info -> R.string.ssx_page_info
++    Page.Launcher -> R.string.ss_launcher
+ }
+ 
+ /** The waiting screen: Shizuku hands its connection over a moment after the process starts. */
+@@ -73,7 +74,8 @@ internal fun SystemSettingsScreen(reduced: Boolean = false, onRetry: () -> Unit
+     var options by remember { mutableStateOf(false) }
+     val dialogs = remember { DialogSlot() }
+     CompositionLocalProvider(LocalOpts provides opts, LocalDialogSlot provides dialogs) {
+-        val pages = SettingsLogic.pages(reduced, opts[Option.MorePages])
++        // The launcher's own settings are the last page of the pivot, in every mode.
++        val pages = SettingsLogic.pages(reduced, opts[Option.MorePages]) + Page.Launcher
+         val pager = rememberPagerState { pages.size }
+         MiniFrame {
+             PivotHeader(
+@@ -92,6 +94,7 @@ internal fun SystemSettingsScreen(reduced: Boolean = false, onRetry: () -> Unit
+                         Page.Display -> DisplayPage()
+                         Page.System -> SystemPage()
+                         Page.Info -> InfoPage()
++                        Page.Launcher -> LauncherPage()
+                         null -> Unit
+                     }
+                     Spacer(Modifier.height(16.dp))
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/components/ChargeAnimation.kt b/app/src/main/java/com/metrowin/launcher/ui/components/ChargeAnimation.kt
+index 667b882..ba5ad0a 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/components/ChargeAnimation.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/components/ChargeAnimation.kt
+@@ -75,6 +75,32 @@ fun rememberChargeSweep(charging: Boolean, restart: Any? = null): State<Float> {
+     return sweep.asState()
+ }
+ 
++/** One lap of the charging fill of the battery: the bars above the charge light up one after the other, then it starts again, with no rest. */
++private const val LOOP_MS = 2_400
++
++/**
++ * 0 to 1 over and over, with no rest, while the phone is [charging]: the battery of Windows 10 fills bar by bar from the charge it has up to
++ * full and starts again from the charge. Same rules as [rememberChargeSweep]: it starts again when [restart] changes, runs only while the
++ * window is started and stays 0 when motion is reduced. Read it in a draw block.
++ */
++@Composable
++fun rememberChargeLoop(charging: Boolean, restart: Any? = null): State<Float> {
++    val reduced = LocalReduceMotion.current
++    val loop = remember { Animatable(0f) }
++    val run = charging && !reduced
++    LaunchedWhileStarted(run to restart) {
++        if (!run) {
++            loop.snapTo(0f)
++            return@LaunchedWhileStarted
++        }
++        while (true) {
++            loop.snapTo(0f)
++            loop.animateTo(1f, tween(LOOP_MS, easing = LinearEasing))
++        }
++    }
++    return loop.asState()
++}
++
+ /**
+  * The banner of a cable just plugged in: a flat panel that slides in from the top with the bolt, the percentage and what the phone
+  * is doing, a bar that fills to the charge, then goes by itself. [topInset] as in `ToastBanner`. With reduced motion it only fades.
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt b/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
+index 85ae416..0674db1 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
+@@ -238,7 +238,7 @@ fun MetroStatusBar(
+         val second = sims.second
+         if (on(StatusItem.Signal) && !reading.airplane && sims.level >= 0) {
+             // Two SIMs: under the bars of the main one, five thin lines say the other is there and how strong it is (no more room than before).
+-            if (second == null) Said(R.string.a11y_sb_signal, sims.level) { Bars(sims.level, 4, color) }
++            if (second == null) Said(R.string.a11y_sb_signal, sims.level) { Bars(sims.level, color) }
+             else {
+                 val showData = on(StatusItem.DataSim) && (sims.data || second.data)
+                 val said = stringResource(R.string.a11y_sb_signal2, sims.level, second.level) +
+@@ -250,7 +250,7 @@ fun MetroStatusBar(
+                         Box(Modifier.size(3.dp).background(if (second.data) color else Color.Transparent, CircleShape))
+                     }
+                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+-                        Bars(sims.level, 4, color)
++                        Bars(sims.level, color)
+                         SecondSimLines(second.level, color)
+                     }
+                 }
+@@ -275,21 +275,22 @@ fun MetroStatusBar(
+     }
+     val batteryPart: @Composable () -> Unit = {
+         if (on(StatusItem.Saver) && reading.saver) Said(R.string.a11y_sb_saver) { SaverPlus(color) }
+-        // As on Windows Phone 8.1 the clock is to the left of the battery.
+-        if (on(StatusItem.Time)) MetroText(
+-            ClockFormat.time(clock, is24, java.util.Locale.getDefault()), size = MetroType.Caption, color = color, maxLines = 1,
+-            modifier = Modifier.testTag("statusbar:time"),
+-        )
+         if (on(StatusItem.BatteryPercent)) battery?.let {
+             val said = stringResource(R.string.a11y_sb_battery, it.percent)
+             MetroText("${it.percent}%", size = MetroType.Caption, color = color, maxLines = 1, modifier = Modifier.testTag("statusbar:battery").semantics { contentDescription = said })
+         }
+         if (on(StatusItem.Battery)) battery?.let {
+             val charging = it.state == BatteryState.Charging
+-            val sweep = rememberChargeSweep(charging && chargeAnimation, ChargeAnnounce.plugs.collectAsState().value)
+-            if (charging) Said(R.string.a11y_sb_charging) { Bolt(color, alpha = { 1f - 0.55f * sin(PI.toFloat() * sweep.value) }) }
+-            BatteryCell(it, color, sweep = { sweep.value })
++            val sweep = rememberChargeLoop(charging && chargeAnimation, ChargeAnnounce.plugs.collectAsState().value)
++            // The plug in the battery says it is charging (no bolt beside it); a screen reader is told too.
++            if (charging) Said(R.string.a11y_sb_charging) { BatteryCell(it, color, sweep = { sweep.value }) }
++            else BatteryCell(it, color, sweep = { sweep.value })
+         }
++        // The time is the last thing on the right.
++        if (on(StatusItem.Time)) MetroText(
++            ClockFormat.time(clock, is24, java.util.Locale.getDefault()), size = MetroType.Caption, color = color, maxLines = 1,
++            modifier = Modifier.testTag("statusbar:time"),
++        )
+     }
+     val gap = Arrangement.spacedBy(7.dp)
+     val openLabel = stringResource(R.string.gact_action_center)
+@@ -304,17 +305,20 @@ fun MetroStatusBar(
+             // A camera in the middle: what is on the left stays on its left, the rest on its right, and none of it is under the glass.
+             val room = (holes.centerStart!! - 10.dp - holes.left).coerceAtLeast(0.dp)
+             Row(Modifier.width(room), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+-                notificationsPart(); togglesPart(); radiosPart()
++                radiosPart(); notificationsPart()
+             }
+             Spacer(Modifier.width(holes.centerEnd!! - holes.centerStart))
+             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.End)) {
+-                batteryPart()
++                togglesPart(); batteryPart()
+             }
+         } else {
+-            notificationsPart()
++            // Left: the signal, the kind of network and the Wi-Fi right after it. Right: the toggles, the battery, and the time last.
++            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
++                radiosPart(); notificationsPart()
++            }
+             Spacer(Modifier.weight(1f))
+             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
+-                togglesPart(); radiosPart(); batteryPart()
++                togglesPart(); batteryPart()
+             }
+         }
+     }
+@@ -329,21 +333,26 @@ private fun Said(@StringRes text: Int, vararg args: Any, content: @Composable ()
+     Box(Modifier.semantics { contentDescription = said }) { content() }
+ }
+ 
+-/** Rising bars, [level] of [count] of them filled and the rest faint, as the signal of Windows Phone. */
++/** Five rising bars close together (2 dp wide, 1 dp between), as many lit as the signal has: the 0 to 4 of the phone spread over the five (see [litLines]). */
+ @Composable
+-private fun Bars(level: Int, count: Int, color: Color) {
+-    Canvas(Modifier.size(width = 16.dp, height = 12.dp)) {
+-        val bar = size.width / (count * 2 - 1)
+-        for (i in 0 until count) {
+-            val h = size.height * (i + 1) / count
++private fun Bars(level: Int, color: Color) {
++    val lit = litLines(level)
++    Canvas(Modifier.size(width = BARS_WIDTH, height = 12.dp)) {
++        val bar = 2.dp.toPx()
++        val gap = 1.dp.toPx()
++        for (i in 0 until 5) {
++            val h = size.height * (i + 1) / 5
+             drawRect(
+-                color = if (i < level.coerceAtMost(count)) color else color.copy(alpha = 0.3f),
+-                topLeft = Offset(i * 2 * bar, size.height - h), size = Size(bar, h),
++                color = if (i < lit) color else color.copy(alpha = 0.3f),
++                topLeft = Offset(i * (bar + gap), size.height - h), size = Size(bar, h),
+             )
+         }
+     }
+ }
+ 
++/** 5 bars of 2 dp with 4 gaps of 1 dp. */
++private val BARS_WIDTH = 14.dp
++
+ /** How many of the five lines of the other SIM are lit for [level] (0 to 4): none, one, three, four, five. */
+ internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
+ 
+@@ -351,7 +360,7 @@ internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
+ @Composable
+ private fun SecondSimLines(level: Int, color: Color) {
+     val lit = litLines(level)
+-    Canvas(Modifier.size(width = 16.dp, height = 2.dp)) {
++    Canvas(Modifier.size(width = BARS_WIDTH, height = 2.dp)) {
+         val line = size.width / 9f
+         for (i in 0 until 5) drawRect(if (i < lit) color else color.copy(alpha = 0.3f), Offset(i * 2 * line, 0f), Size(line, size.height))
+     }
+@@ -360,17 +369,20 @@ private fun SecondSimLines(level: Int, color: Color) {
+ /** The Wi-Fi: a fan of four solid sectors one inside the other, as many of them lit as the signal has bars (0 to 4, as the bar of Android counts them). */
+ @Composable
+ private fun WifiFan(level: Int, color: Color) {
+-    Canvas(Modifier.size(width = 15.dp, height = 12.dp)) {
++    // As on Windows 10: a wide fan (100 degrees) of a small wedge and three bands, a hair between them.
++    Canvas(Modifier.size(width = 18.dp, height = 13.dp)) {
+         val base = Offset(size.width / 2, size.height)
+         val pitch = size.height / 4f
+-        val thick = pitch - 1.dp.toPx()
++        val thick = pitch - 1.2.dp.toPx()
++        val start = 220f
++        val sweep = 100f
+         for (sector in 1..4) {
+             val c = if (sector <= level) color else color.copy(alpha = 0.3f)
+             if (sector == 1) {
+-                drawArc(c, 225f, 90f, true, Offset(base.x - pitch, base.y - pitch), Size(pitch * 2, pitch * 2))
++                drawArc(c, start, sweep, true, Offset(base.x - pitch, base.y - pitch), Size(pitch * 2, pitch * 2))
+             } else {
+                 val r = sector * pitch - thick / 2
+-                drawArc(c, 225f, 90f, false, Offset(base.x - r, base.y - r), Size(r * 2, r * 2), style = Stroke(thick, cap = StrokeCap.Butt))
++                drawArc(c, start, sweep, false, Offset(base.x - r, base.y - r), Size(r * 2, r * 2), style = Stroke(thick, cap = StrokeCap.Butt))
+             }
+         }
+     }
+@@ -443,38 +455,54 @@ internal fun Bolt(color: Color, modifier: Modifier = Modifier.size(width = 7.dp,
+     }
+ }
+ 
+-/** The battery lying down with its nub; filled to the charge, red when it is low. */
++/**
++ * The battery lying down: a thin outline, a gap, and one solid bar inside that is as long as the charge (red when it is low). Charging, the bar
++ * grows from the charge to full and starts again, with no fade ([sweep] is the lap of [rememberChargeLoop]), and a plug sits in the middle of the
++ * battery with a gap around it.
++ */
+ @Composable
+ internal fun BatteryCell(
+     battery: BatteryInfo,
+     color: Color,
+-    modifier: Modifier = Modifier.size(width = 20.dp, height = 11.dp),
+-    /** 0 to 1: how far the faint fill has gone from the charge toward full, while charging (see [rememberChargeSweep]); read in the draw block. */
++    modifier: Modifier = Modifier.size(width = 24.dp, height = 12.dp),
++    /** 0 to 1: how far the lap of the charging fill has gone; read in the draw block. */
+     sweep: () -> Float = { 0f },
+ ) {
+     Canvas(modifier) {
+-        val stroke = 1.2.dp.toPx()
++        val stroke = 1.dp.toPx()
+         val nub = 2.dp.toPx()
+         val body = size.width - nub
+-        drawRoundRect(color, size = Size(body, size.height), cornerRadius = CornerRadius(1.dp.toPx()), style = Stroke(stroke))
++        // The outline is drawn inside the box: a stroke is centred on its edge, so the rectangle is pulled in by half of it.
++        drawRect(color, topLeft = Offset(stroke / 2, stroke / 2), size = Size(body - stroke, size.height - stroke), style = Stroke(stroke))
+         drawRect(color, topLeft = Offset(body, size.height * 0.3f), size = Size(nub, size.height * 0.4f))
+-        val inner = body - stroke * 4
+-        // Five segments with a hair between them, as many lit as the charge fills (at least one while there is any charge).
+-        val segments = 5
+-        val gap = 0.8.dp.toPx()
+-        val width = (inner - gap * (segments - 1)) / segments
+-        val lit = if (battery.percent <= 0) 0 else ((battery.percent * segments + 50) / 100).coerceIn(1, segments)
++        val pad = stroke + 1.dp.toPx() // the outline and the gap inside it
++        val inner = body - pad * 2
++        val barHeight = size.height - pad * 2
++        val charging = battery.state == BatteryState.Charging
++        val charge = battery.percent.coerceIn(0, 100) / 100f
++        // Charging: the bar runs from the charge to full, then starts again.
++        val shown = if (charging) charge + (1f - charge) * sweep() else charge
+         val low = battery.percent <= 15 && battery.state == BatteryState.Discharging
+-        val s = sweep()
+-        // While charging the segments above the charge fade in as the sweep goes by.
+-        val reach = (segments - lit) * s
+-        for (i in 0 until segments) {
+-            val shade = when {
+-                i < lit -> if (low) Danger else color
+-                s > 0f && i - lit < reach -> color.copy(alpha = 0.55f * (1f - s * s))
+-                else -> continue
+-            }
+-            drawRect(shade, topLeft = Offset(stroke * 2 + i * (width + gap), stroke * 2), size = Size(width, size.height - stroke * 4))
++        val end = pad + inner * shown
++        val fill = if (low) Danger else color
++        if (!charging) {
++            if (shown > 0f) drawRect(fill, Offset(pad, pad), Size(inner * shown, barHeight))
++        } else {
++            // The plug in the middle, with a gap around it where the bar does not reach.
++            val w = 6.dp.toPx()
++            val gap = 1.dp.toPx()
++            val plugLeft = pad + inner / 2 - w / 2
++            val plugRight = plugLeft + w
++            val leftEnd = minOf(end, plugLeft - gap)
++            if (leftEnd > pad) drawRect(fill, Offset(pad, pad), Size(leftEnd - pad, barHeight))
++            val rightStart = plugRight + gap
++            if (end > rightStart) drawRect(fill, Offset(rightStart, pad), Size(end - rightStart, barHeight))
++            val h = barHeight
++            val prong = 1.2.dp.toPx()
++            drawRect(color, Offset(plugLeft + w * 0.25f - prong / 2, pad), Size(prong, h * 0.3f))
++            drawRect(color, Offset(plugLeft + w * 0.75f - prong / 2, pad), Size(prong, h * 0.3f))
++            drawRect(color, Offset(plugLeft, pad + h * 0.3f), Size(w, h * 0.35f))
++            drawRect(color, Offset(plugLeft + w / 2 - prong / 2, pad + h * 0.65f), Size(prong, h * 0.35f))
+         }
+     }
+ }
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/lock/MetroLockScreen.kt b/app/src/main/java/com/metrowin/launcher/ui/lock/MetroLockScreen.kt
+index 567326d..c583d72 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/lock/MetroLockScreen.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/lock/MetroLockScreen.kt
+@@ -107,7 +107,7 @@ import com.metrowin.launcher.notifications.NotificationHub
+ import com.metrowin.launcher.calls.elapsed
+ import com.metrowin.launcher.ui.components.BatteryCell
+ import com.metrowin.launcher.ui.components.Bolt
+-import com.metrowin.launcher.ui.components.rememberChargeSweep
++import com.metrowin.launcher.ui.components.rememberChargeLoop
+ import com.metrowin.launcher.data.BatteryInfo
+ import com.metrowin.launcher.data.BatteryState
+ import com.metrowin.launcher.gestures.ChargeAnnounce
+@@ -705,7 +705,7 @@ private fun ChargeCorner(battery: BatteryInfo, animate: Boolean, modifier: Modif
+     val firstPlugs = remember { plugs }
+     // The battery is read once a minute: a cable plugged in while this is on screen counts at once.
+     val charging = battery.state == BatteryState.Charging || plugs != firstPlugs
+-    val sweep = rememberChargeSweep(charging && animate, plugs)
++    val sweep = rememberChargeLoop(charging && animate, plugs)
+     val word = remember { Animatable(0f) }
+     LaunchedEffect(plugs) {
+         if (animate && plugs != firstPlugs) {
+@@ -716,10 +716,6 @@ private fun ChargeCorner(battery: BatteryInfo, animate: Boolean, modifier: Modif
+     }
+     Column(modifier, horizontalAlignment = Alignment.End) {
+         Row(verticalAlignment = Alignment.CenterVertically) {
+-            if (charging) {
+-                Bolt(Color.White, Modifier.size(width = 10.dp, height = 16.dp), alpha = { 1f - 0.55f * sin(PI.toFloat() * sweep.value) })
+-                Spacer(Modifier.width(6.dp))
+-            }
+             BatteryCell(battery, Color.White, Modifier.size(width = 28.dp, height = 15.dp), sweep = { sweep.value })
+             Spacer(Modifier.width(8.dp))
+             MetroText("${battery.percent}%", size = 18.sp, color = Color.White)
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/settings/NavOrderSetting.kt b/app/src/main/java/com/metrowin/launcher/ui/settings/NavOrderSetting.kt
+index e14f8b8..dfbee97 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/settings/NavOrderSetting.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/settings/NavOrderSetting.kt
+@@ -190,5 +190,6 @@ internal fun DrawScope.glyph(prims: List<NavGlyphs.Prim>, center: Offset, s: Flo
+         is NavGlyphs.Box -> drawRect(color, Offset(center.x + p.left * s, center.y + p.top * s), Size((p.right - p.left) * s, (p.bottom - p.top) * s), style = if (p.filled) Fill else line)
+         is NavGlyphs.Round -> drawCircle(color, p.radius * s, Offset(center.x + p.cx * s, center.y + p.cy * s), style = if (p.filled) Fill else line)
+         is NavGlyphs.Path -> drawPath(Path().apply { p.points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(center.x + x * s, center.y + y * s) else lineTo(center.x + x * s, center.y + y * s) } }, color, style = line)
++        is NavGlyphs.Poly -> drawPath(Path().apply { p.points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(center.x + x * s, center.y + y * s) else lineTo(center.x + x * s, center.y + y * s) }; close() }, color, style = Fill)
+     }
+ }
+diff --git a/app/src/main/res/values-de/strings.xml b/app/src/main/res/values-de/strings.xml
+index 779359a..11da69e 100644
+--- a/app/src/main/res/values-de/strings.xml
++++ b/app/src/main/res/values-de/strings.xml
+@@ -2683,6 +2683,7 @@ im Vordergrund %3$s · im Hintergrund %4$s
+     <string name="ss_datetime">datum und uhrzeit</string>
+     <string name="ss_sounds">töne</string>
+     <string name="ss_android">Android-Einstellungen</string>
++    <string name="ss_launcher">launcher</string>
+     <string name="ss_networks">Netze in der Nähe</string>
+     <string name="ss_scanning">Suche Netze…</string>
+     <string name="ss_secured">gesichert</string>
+diff --git a/app/src/main/res/values-es/strings.xml b/app/src/main/res/values-es/strings.xml
+index d63b5be..a2ee51e 100644
+--- a/app/src/main/res/values-es/strings.xml
++++ b/app/src/main/res/values-es/strings.xml
+@@ -2700,6 +2700,7 @@ en primer plano %3$s · en segundo plano %4$s
+     <string name="ss_datetime">fecha y hora</string>
+     <string name="ss_sounds">sonidos</string>
+     <string name="ss_android">Ajustes de Android</string>
++    <string name="ss_launcher">launcher</string>
+     <string name="ss_networks">Redes cercanas</string>
+     <string name="ss_scanning">Buscando redes…</string>
+     <string name="ss_secured">protegida</string>
+diff --git a/app/src/main/res/values-fr/strings.xml b/app/src/main/res/values-fr/strings.xml
+index c5635ea..153a88a 100644
+--- a/app/src/main/res/values-fr/strings.xml
++++ b/app/src/main/res/values-fr/strings.xml
+@@ -2700,6 +2700,7 @@ au premier plan %3$s · en arrière-plan %4$s
+     <string name="ss_datetime">date et heure</string>
+     <string name="ss_sounds">sons</string>
+     <string name="ss_android">Réglages d\'Android</string>
++    <string name="ss_launcher">launcher</string>
+     <string name="ss_networks">Réseaux à proximité</string>
+     <string name="ss_scanning">Recherche de réseaux…</string>
+     <string name="ss_secured">sécurisé</string>
+diff --git a/app/src/main/res/values-it/strings.xml b/app/src/main/res/values-it/strings.xml
+index b6c88eb..1dd3bc1 100644
+--- a/app/src/main/res/values-it/strings.xml
++++ b/app/src/main/res/values-it/strings.xml
+@@ -2693,6 +2693,7 @@ in primo piano %3$s · in background %4$s
+     <string name="ss_datetime">data e ora</string>
+     <string name="ss_sounds">suoni</string>
+     <string name="ss_android">Impostazioni di Android</string>
++    <string name="ss_launcher">launcher</string>
+     <string name="ss_networks">Reti vicine</string>
+     <string name="ss_scanning">Cerco le reti…</string>
+     <string name="ss_secured">protetta</string>
+diff --git a/app/src/main/res/values-pt/strings.xml b/app/src/main/res/values-pt/strings.xml
+index 0e8ea70..f39ea66 100644
+--- a/app/src/main/res/values-pt/strings.xml
++++ b/app/src/main/res/values-pt/strings.xml
+@@ -2700,6 +2700,7 @@ em primeiro plano %3$s · em segundo plano %4$s
+     <string name="ss_datetime">data e hora</string>
+     <string name="ss_sounds">sons</string>
+     <string name="ss_android">Configurações do Android</string>
++    <string name="ss_launcher">launcher</string>
+     <string name="ss_networks">Redes próximas</string>
+     <string name="ss_scanning">A procurar redes…</string>
+     <string name="ss_secured">protegida</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index c843770..c19d56a 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2683,6 +2683,7 @@ in front %3$s · in the background %4$s
+     <string name="ss_datetime">date and time</string>
+     <string name="ss_sounds">sounds</string>
+     <string name="ss_android">Android settings</string>
++    <string name="ss_launcher">launcher</string>
+     <string name="ss_networks">Networks nearby</string>
+     <string name="ss_scanning">Looking for networks…</string>
+     <string name="ss_secured">secured</string>
+diff --git a/app/src/test/java/com/metrowin/launcher/NavModelTest.kt b/app/src/test/java/com/metrowin/launcher/NavModelTest.kt
+index bd82a60..2885235 100644
+--- a/app/src/test/java/com/metrowin/launcher/NavModelTest.kt
++++ b/app/src/test/java/com/metrowin/launcher/NavModelTest.kt
+@@ -156,6 +156,7 @@ class NavModelTest {
+                     is NavGlyphs.Box -> listOf(it.left, it.right, it.top, it.bottom)
+                     is NavGlyphs.Round -> listOf(it.cx - it.radius, it.cx + it.radius, it.cy - it.radius, it.cy + it.radius)
+                     is NavGlyphs.Path -> it.points.flatMap { p -> listOf(p.first, p.second) }
++                    is NavGlyphs.Poly -> it.points.flatMap { p -> listOf(p.first, p.second) }
+                 }
+             }
+             // The lens of search reaches a little beyond (as it always did): 1.06.
+diff --git a/logic/src/main/kotlin/com/metrowin/launcher/data/NavGlyphs.kt b/logic/src/main/kotlin/com/metrowin/launcher/data/NavGlyphs.kt
+index 9d52061..851400d 100644
+--- a/logic/src/main/kotlin/com/metrowin/launcher/data/NavGlyphs.kt
++++ b/logic/src/main/kotlin/com/metrowin/launcher/data/NavGlyphs.kt
+@@ -10,21 +10,20 @@ object NavGlyphs {
+     data class Box(val left: Float, val top: Float, val right: Float, val bottom: Float, val filled: Boolean) : Prim
+     data class Round(val cx: Float, val cy: Float, val radius: Float, val filled: Boolean = false) : Prim
+     data class Path(val points: List<Pair<Float, Float>>) : Prim
+-
+-    private const val GAP = 0.28f
+-    private const val PANE = 1f - GAP / 2f
++    /** A closed polygon drawn solid (the four slanted panes of the Windows 10 logo). */
++    data class Poly(val points: List<Pair<Float, Float>>) : Prim
+ 
+     /** The lines of [kind], in the square. The recents sign is the two squares of Windows Phone 10, the others are the signs of Android's own. */
+     fun of(kind: NavButtons.Kind): List<Prim> = when (kind) {
+         NavButtons.Kind.Back -> listOf(Line(1f, 0f, -1f, 0f), Path(listOf(-0.25f to -0.75f, -1f to 0f, -0.25f to 0.75f)))
+-        NavButtons.Kind.Start -> buildList {
+-            for (row in 0..1) for (col in 0..1) {
+-                val left = -1f + col * (PANE + GAP)
+-                val top = -1f + row * (PANE + GAP)
+-                add(Box(left, top, left + PANE, top + PANE, filled = true))
+-            }
+-        }
+-        NavButtons.Kind.Search -> listOf(Round(-0.25f, -0.25f, 0.8f), Line(0.35f, 0.35f, 1f, 1f))
++        // The Windows 10 logo: four solid panes in perspective, the outer edges slanted (measured from the official mark, scaled into the square).
++        NavButtons.Kind.Start -> listOf(
++            Poly(listOf(-1f to -0.72f, -0.18f to -0.83f, -0.18f to -0.04f, -1f to -0.04f)),
++            Poly(listOf(-0.08f to -0.84f, 1f to -1f, 1f to -0.05f, -0.08f to -0.04f)),
++            Poly(listOf(-1f to 0.04f, -0.18f to 0.05f, -0.18f to 0.83f, -1f to 0.72f)),
++            Poly(listOf(-0.08f to 0.05f, 1f to 0.05f, 1f to 1f, -0.08f to 0.85f)),
++        )
++        NavButtons.Kind.Search -> listOf(Round(0.25f, -0.25f, 0.8f), Line(-0.35f, 0.35f, -1f, 1f))
+         NavButtons.Kind.Recents -> listOf(Box(-0.45f, -0.95f, 0.95f, 0.4f, false), Box(-0.95f, -0.4f, 0.45f, 0.95f, false))
+         NavButtons.Kind.Notifications -> listOf(Box(-1f, -0.9f, 1f, 0.9f, false), Line(-0.55f, -0.3f, 0.55f, -0.3f), Line(-0.55f, 0.3f, 0.2f, 0.3f))
+         NavButtons.Kind.Lock -> listOf(Box(-0.7f, -0.1f, 0.7f, 0.95f, false), Path(listOf(-0.4f to -0.1f, -0.4f to -0.55f, -0.2f to -0.95f, 0.2f to -0.95f, 0.4f to -0.55f, 0.4f to -0.1f)))
