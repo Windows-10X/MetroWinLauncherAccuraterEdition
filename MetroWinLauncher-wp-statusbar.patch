@@ -1,3 +1,156 @@
+diff --git a/app/src/main/java/com/metrowin/launcher/LauncherApp.kt b/app/src/main/java/com/metrowin/launcher/LauncherApp.kt
+index 0986727..99809c7 100644
+--- a/app/src/main/java/com/metrowin/launcher/LauncherApp.kt
++++ b/app/src/main/java/com/metrowin/launcher/LauncherApp.kt
+@@ -1694,7 +1694,7 @@ fun LauncherApp(vm: LauncherViewModel) {
+                         } else {
+                             null
+                         },
+-                        onChangeIcon = if (installedIconPacks.isNotEmpty() && state.item.launch is Launch.Activity && state.item.glyph == null && !state.item.pinOnly) {
++                        onChangeIcon = if (state.item.launch is Launch.Activity && state.item.glyph == null && !state.item.pinOnly) {
+                             {
+                                 menu = null
+                                 naming.iconPickFor = listOf(state.item.id)
+diff --git a/app/src/main/java/com/metrowin/launcher/LauncherViewModel.kt b/app/src/main/java/com/metrowin/launcher/LauncherViewModel.kt
+index 2d990b2..e28bd74 100644
+--- a/app/src/main/java/com/metrowin/launcher/LauncherViewModel.kt
++++ b/app/src/main/java/com/metrowin/launcher/LauncherViewModel.kt
+@@ -1407,9 +1407,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
+                 (IconPicks.packsOf(picks) + packageName).filter { it.isNotEmpty() }.mapNotNull { name -> openPack(name)?.let { name to it } }.toMap()
+             }
+             icons.usePack(opened[packageName], picks, opened)
++            withContext(Dispatchers.IO) { runCatching { icons.pruneCustom(picks) } }
+         }
+     }
+ 
++    /** Keeps the picture at [uri] as an icon (see [IconLoader.saveCustom]); the name of the file to put in the choice, or null if it is not a picture. */
++    suspend fun saveCustomIcon(uri: Uri): String? = withContext(Dispatchers.IO) { runCatching { icons.saveCustom(uri) }.getOrNull() }
++
+     /** The names of the icons of [packageName], for the grid that picks one. */
+     suspend fun iconPackNames(packageName: String): List<String> = withContext(Dispatchers.IO) { openPack(packageName)?.names.orEmpty() }
+ 
+diff --git a/app/src/main/java/com/metrowin/launcher/NameDialogs.kt b/app/src/main/java/com/metrowin/launcher/NameDialogs.kt
+index 28ef9f7..5b88fa7 100644
+--- a/app/src/main/java/com/metrowin/launcher/NameDialogs.kt
++++ b/app/src/main/java/com/metrowin/launcher/NameDialogs.kt
+@@ -148,7 +148,7 @@ internal fun NameDialogState.Dialogs(
+         if (iconPickFor.isNotEmpty()) {
+             IconPickDialog(
+                 ids = iconPickFor, settings = settings, packs = iconPackList, names = vm::iconPackNames, preview = vm::iconPackPreview,
+-                onChange = vm::updateSettings, onClose = { iconPickFor = emptyList() },
++                onChange = vm::updateSettings, onClose = { iconPickFor = emptyList() }, saveImage = vm::saveCustomIcon,
+             )
+         }
+ 
+diff --git a/app/src/main/java/com/metrowin/launcher/data/IconLoader.kt b/app/src/main/java/com/metrowin/launcher/data/IconLoader.kt
+index baeac2d..8cc079a 100644
+--- a/app/src/main/java/com/metrowin/launcher/data/IconLoader.kt
++++ b/app/src/main/java/com/metrowin/launcher/data/IconLoader.kt
+@@ -152,10 +152,12 @@ class IconLoader(context: Context) {
+         val bitmap = withContext(Dispatchers.IO) {
+             readDisk(file) ?: runCatching {
+                 val pick = IconPick.parse(picks[item.id])
++                // A picture of the user's: the icon as it is (a file that has gone falls back to the usual icon).
++                val custom = if (pick?.pack == IconPick.IMAGE) pick.drawable?.let { customImage(it, sizePx) } else null
+                 val current = IconPicks.packFor(pick, pack, others)
+                 val own = (pick?.drawable?.let { current?.drawable(it) } ?: current?.iconFor(activity.component))?.let { render(it, sizePx) }
+-                val icon = own ?: render(iconOf(activity), sizePx).let { original -> current?.dress(original, sizePx, activity.component.packageName) ?: original }
+-                val shown = if (glass) glassOf(icon) else icon
++                val icon = custom ?: own ?: render(iconOf(activity), sizePx).let { original -> current?.dress(original, sizePx, activity.component.packageName) ?: original }
++                val shown = if (glass && custom == null) glassOf(icon) else icon
+                 shown.also { if (item.isWork) drawWorkBadge(it) else if (item.isPrivate) drawPrivateBadge(it) }
+             }.getOrNull()?.also { if (pack == null && !glass && picks[item.id] == null) writeDisk(file, it) }
+         }
+@@ -163,6 +165,43 @@ class IconLoader(context: Context) {
+         return bitmap
+     }
+ 
++    /** The picture [name] of the folder of custom icons as a square of [sizePx]; null if the file is not there. */
++    private fun customImage(name: String, sizePx: Int): Bitmap? {
++        val file = File(File(appContext.filesDir, CUSTOM_DIR), name).takeIf { it.isFile } ?: return null
++        val source = BitmapFactory.decodeFile(file.path) ?: return null
++        val side = minOf(source.width, source.height)
++        val square = Bitmap.createBitmap(source, (source.width - side) / 2, (source.height - side) / 2, side, side)
++        return Bitmap.createScaledBitmap(square, sizePx, sizePx, true)
++    }
++
++    /**
++     * Keeps the picture at [uri] (a file the user chose) as an icon: cut to a square from the middle, at most [CUSTOM_SIZE] px, as a PNG in the
++     * folder of the launcher, so it does not depend on the file staying where it was. Returns its name, or null if it cannot be read as a picture.
++     */
++    fun saveCustom(uri: android.net.Uri): String? {
++        val resolver = appContext.contentResolver
++        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
++        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
++        var sample = 1
++        while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= CUSTOM_SIZE) sample *= 2
++        val source = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) } ?: return null
++        val side = minOf(source.width, source.height)
++        val square = Bitmap.createBitmap(source, (source.width - side) / 2, (source.height - side) / 2, side, side)
++        val result = Bitmap.createScaledBitmap(square, minOf(side, CUSTOM_SIZE), minOf(side, CUSTOM_SIZE), true)
++        val dir = File(appContext.filesDir, CUSTOM_DIR).also { it.mkdirs() }
++        val name = "${java.util.UUID.randomUUID()}.png"
++        File(dir, name).outputStream().use { result.compress(Bitmap.CompressFormat.PNG, 100, it) }
++        return name
++    }
++
++    /** Deletes the custom pictures no choice uses any more (not those of the last minute: a choice may be on its way). */
++    fun pruneCustom(picked: Map<String, String>) {
++        val used = picked.values.mapNotNull { IconPick.parse(it)?.takeIf { pick -> pick.pack == IconPick.IMAGE }?.drawable }.toSet()
++        val old = System.currentTimeMillis() - 60_000L
++        File(appContext.filesDir, CUSTOM_DIR).listFiles()?.filter { it.name !in used && it.lastModified() < old }?.forEach { it.delete() }
++    }
++
+     /** [name] of [pack] as a square of [sizePx] for the grid that picks an icon; null if the pack has no such drawable. */
+     suspend fun packIcon(pack: IconPack, name: String, sizePx: Int): Bitmap? =
+         withContext(Dispatchers.IO) { runCatching { pack.drawable(name)?.let { render(it, sizePx) } }.getOrNull() }
+@@ -241,6 +280,10 @@ class IconLoader(context: Context) {
+     private companion object {
+         private const val COLOR_SAMPLE = 24
+ 
++        /** The folder (in the files of the launcher) of the pictures the user chose as icons, and the most px a side of one is kept at. */
++        const val CUSTOM_DIR = "custom-icons"
++        const val CUSTOM_SIZE = 512
++
+         // A sixteenth of the heap: 300 apps do not fit in a fixed 16 MB, and icons drawn again while scrolling stutter on weak phones.
+         val CACHE_BYTES = (Runtime.getRuntime().maxMemory() / 16).toInt().coerceIn(16 * 1024 * 1024, 48 * 1024 * 1024)
+         const val ADAPTIVE_CANVAS = 108f
+diff --git a/app/src/main/java/com/metrowin/launcher/data/IconPicks.kt b/app/src/main/java/com/metrowin/launcher/data/IconPicks.kt
+index 58926e0..37854f3 100644
+--- a/app/src/main/java/com/metrowin/launcher/data/IconPicks.kt
++++ b/app/src/main/java/com/metrowin/launcher/data/IconPicks.kt
+@@ -11,6 +11,9 @@ data class IconPick(val pack: String, val drawable: String? = null) {
+     fun encode(): String = if (drawable == null) pack else "$pack|$drawable"
+ 
+     companion object {
++        /** The [pack] of a choice that is a picture of the user's: its [drawable] is the file in the folder of custom icons (see IconLoader). */
++        const val IMAGE = "@image"
++
+         fun parse(value: String?): IconPick? {
+             value ?: return null
+             val pack = value.substringBefore('|').trim()
+@@ -28,10 +31,10 @@ object IconPicks {
+ 
+     /** [picks] without those that name a pack that is not installed any more: the app falls back to the default pack. */
+     fun withoutMissing(picks: Map<String, String>, installed: Set<String>): Map<String, String> =
+-        picks.filterValues { value -> IconPick.parse(value)?.pack.let { it != null && (it.isEmpty() || it in installed) } }
++        picks.filterValues { value -> IconPick.parse(value)?.pack.let { it != null && (it.isEmpty() || it == IconPick.IMAGE || it in installed) } }
+ 
+     /** The packs the choices name (not the empty one), so they are opened. */
+-    fun packsOf(picks: Map<String, String>): Set<String> = picks.values.mapNotNull { IconPick.parse(it)?.pack?.takeIf(String::isNotEmpty) }.toSet()
++    fun packsOf(picks: Map<String, String>): Set<String> = picks.values.mapNotNull { IconPick.parse(it)?.pack?.takeIf { pack -> pack.isNotEmpty() && pack != IconPick.IMAGE } }.toSet()
+ 
+     /**
+      * The pack that dresses an app: [default] without a choice; none for the icon of the app itself (pack ""); the chosen one from [opened],
+@@ -40,6 +43,7 @@ object IconPicks {
+     fun <P> packFor(pick: IconPick?, default: P?, opened: Map<String, P>): P? = when {
+         pick == null -> default
+         pick.pack.isEmpty() -> null
++        pick.pack == IconPick.IMAGE -> default
+         else -> opened[pick.pack] ?: default
+     }
+ 
 diff --git a/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt b/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
 index 8f9c37b..9b0419f 100644
 --- a/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
@@ -190,10 +343,19 @@ index 667b882..ba5ad0a 100644
   * The banner of a cable just plugged in: a flat panel that slides in from the top with the bolt, the percentage and what the phone
   * is doing, a bar that fills to the charge, then goes by itself. [topInset] as in `ToastBanner`. With reduced motion it only fades.
 diff --git a/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt b/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
-index 85ae416..0674db1 100644
+index 85ae416..6824919 100644
 --- a/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
 +++ b/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
-@@ -238,7 +238,7 @@ fun MetroStatusBar(
+@@ -68,6 +68,8 @@ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.graphics.luminance
+ import androidx.compose.ui.draw.drawBehind
+ import androidx.compose.ui.graphics.StrokeCap
++import androidx.compose.ui.graphics.ClipOp
++import androidx.compose.ui.graphics.drawscope.clipPath
+ import androidx.compose.ui.graphics.drawscope.Stroke
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalDensity
+@@ -238,7 +240,7 @@ fun MetroStatusBar(
          val second = sims.second
          if (on(StatusItem.Signal) && !reading.airplane && sims.level >= 0) {
              // Two SIMs: under the bars of the main one, five thin lines say the other is there and how strong it is (no more room than before).
@@ -202,7 +364,7 @@ index 85ae416..0674db1 100644
              else {
                  val showData = on(StatusItem.DataSim) && (sims.data || second.data)
                  val said = stringResource(R.string.a11y_sb_signal2, sims.level, second.level) +
-@@ -250,7 +250,7 @@ fun MetroStatusBar(
+@@ -250,7 +252,7 @@ fun MetroStatusBar(
                          Box(Modifier.size(3.dp).background(if (second.data) color else Color.Transparent, CircleShape))
                      }
                      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -211,7 +373,7 @@ index 85ae416..0674db1 100644
                          SecondSimLines(second.level, color)
                      }
                  }
-@@ -275,21 +275,22 @@ fun MetroStatusBar(
+@@ -275,21 +277,22 @@ fun MetroStatusBar(
      }
      val batteryPart: @Composable () -> Unit = {
          if (on(StatusItem.Saver) && reading.saver) Said(R.string.a11y_sb_saver) { SaverPlus(color) }
@@ -242,7 +404,7 @@ index 85ae416..0674db1 100644
      }
      val gap = Arrangement.spacedBy(7.dp)
      val openLabel = stringResource(R.string.gact_action_center)
-@@ -304,17 +305,20 @@ fun MetroStatusBar(
+@@ -304,17 +307,20 @@ fun MetroStatusBar(
              // A camera in the middle: what is on the left stays on its left, the rest on its right, and none of it is under the glass.
              val room = (holes.centerStart!! - 10.dp - holes.left).coerceAtLeast(0.dp)
              Row(Modifier.width(room), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = gap) {
@@ -267,7 +429,7 @@ index 85ae416..0674db1 100644
              }
          }
      }
-@@ -329,21 +333,26 @@ private fun Said(@StringRes text: Int, vararg args: Any, content: @Composable ()
+@@ -329,21 +335,26 @@ private fun Said(@StringRes text: Int, vararg args: Any, content: @Composable ()
      Box(Modifier.semantics { contentDescription = said }) { content() }
  }
  
@@ -302,7 +464,7 @@ index 85ae416..0674db1 100644
  /** How many of the five lines of the other SIM are lit for [level] (0 to 4): none, one, three, four, five. */
  internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
  
-@@ -351,7 +360,7 @@ internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
+@@ -351,27 +362,29 @@ internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
  @Composable
  private fun SecondSimLines(level: Int, color: Color) {
      val lit = litLines(level)
@@ -311,40 +473,50 @@ index 85ae416..0674db1 100644
          val line = size.width / 9f
          for (i in 0 until 5) drawRect(if (i < lit) color else color.copy(alpha = 0.3f), Offset(i * 2 * line, 0f), Size(line, size.height))
      }
-@@ -360,17 +369,20 @@ private fun SecondSimLines(level: Int, color: Color) {
- /** The Wi-Fi: a fan of four solid sectors one inside the other, as many of them lit as the signal has bars (0 to 4, as the bar of Android counts them). */
+ }
+ 
+-/** The Wi-Fi: a fan of four solid sectors one inside the other, as many of them lit as the signal has bars (0 to 4, as the bar of Android counts them). */
++/**
++ * The Wi-Fi as the Microsoft WiFi logo: a dot at the lower right and three round-ended arcs around it going up and to the left, as many of them lit
++ * as the signal has bars (0 to 4: the dot first, then the arcs from the inside out).
++ */
  @Composable
  private fun WifiFan(level: Int, color: Color) {
 -    Canvas(Modifier.size(width = 15.dp, height = 12.dp)) {
-+    // As on Windows 10: a wide fan (100 degrees) of a small wedge and three bands, a hair between them.
-+    Canvas(Modifier.size(width = 18.dp, height = 13.dp)) {
-         val base = Offset(size.width / 2, size.height)
-         val pitch = size.height / 4f
+-        val base = Offset(size.width / 2, size.height)
+-        val pitch = size.height / 4f
 -        val thick = pitch - 1.dp.toPx()
-+        val thick = pitch - 1.2.dp.toPx()
-+        val start = 220f
-+        val sweep = 100f
-         for (sector in 1..4) {
-             val c = if (sector <= level) color else color.copy(alpha = 0.3f)
-             if (sector == 1) {
+-        for (sector in 1..4) {
+-            val c = if (sector <= level) color else color.copy(alpha = 0.3f)
+-            if (sector == 1) {
 -                drawArc(c, 225f, 90f, true, Offset(base.x - pitch, base.y - pitch), Size(pitch * 2, pitch * 2))
-+                drawArc(c, start, sweep, true, Offset(base.x - pitch, base.y - pitch), Size(pitch * 2, pitch * 2))
-             } else {
-                 val r = sector * pitch - thick / 2
+-            } else {
+-                val r = sector * pitch - thick / 2
 -                drawArc(c, 225f, 90f, false, Offset(base.x - r, base.y - r), Size(r * 2, r * 2), style = Stroke(thick, cap = StrokeCap.Butt))
-+                drawArc(c, start, sweep, false, Offset(base.x - r, base.y - r), Size(r * 2, r * 2), style = Stroke(thick, cap = StrokeCap.Butt))
-             }
+-            }
++    Canvas(Modifier.size(width = 15.dp, height = 15.dp)) {
++        val stroke = 2.dp.toPx()
++        val centre = Offset(size.width - 2.dp.toPx(), size.height - 2.dp.toPx())
++        fun tone(lit: Boolean) = if (lit) color else color.copy(alpha = 0.3f)
++        drawCircle(tone(level >= 1), radius = 2.dp.toPx(), center = centre)
++        for ((i, radius) in listOf(5.5.dp, 8.5.dp, 11.5.dp).withIndex()) {
++            val r = radius.toPx()
++            drawArc(
++                tone(level >= i + 2), 180f, 90f, false, Offset(centre.x - r, centre.y - r), Size(r * 2, r * 2),
++                style = Stroke(stroke, cap = StrokeCap.Round),
++            )
          }
      }
-@@ -443,38 +455,54 @@ internal fun Bolt(color: Color, modifier: Modifier = Modifier.size(width = 7.dp,
+ }
+@@ -443,38 +456,59 @@ internal fun Bolt(color: Color, modifier: Modifier = Modifier.size(width = 7.dp,
      }
  }
  
 -/** The battery lying down with its nub; filled to the charge, red when it is low. */
 +/**
 + * The battery lying down: a thin outline, a gap, and one solid bar inside that is as long as the charge (red when it is low). Charging, the bar
-+ * grows from the charge to full and starts again, with no fade ([sweep] is the lap of [rememberChargeLoop]), and a plug sits in the middle of the
-+ * battery with a gap around it.
++ * grows from the charge to full and starts again, with no fade ([sweep] is the lap of [rememberChargeLoop]), and a plug stands in the middle of
++ * the battery, taller than it, with a gap of the same size as the one inside the outline cut round its shape.
 + */
  @Composable
  internal fun BatteryCell(
@@ -358,13 +530,12 @@ index 85ae416..0674db1 100644
  ) {
      Canvas(modifier) {
 -        val stroke = 1.2.dp.toPx()
++        val unit = size.height / 12f // 1 dp at the usual size: the plug grows with the battery
 +        val stroke = 1.dp.toPx()
          val nub = 2.dp.toPx()
          val body = size.width - nub
 -        drawRoundRect(color, size = Size(body, size.height), cornerRadius = CornerRadius(1.dp.toPx()), style = Stroke(stroke))
-+        // The outline is drawn inside the box: a stroke is centred on its edge, so the rectangle is pulled in by half of it.
-+        drawRect(color, topLeft = Offset(stroke / 2, stroke / 2), size = Size(body - stroke, size.height - stroke), style = Stroke(stroke))
-         drawRect(color, topLeft = Offset(body, size.height * 0.3f), size = Size(nub, size.height * 0.4f))
+-        drawRect(color, topLeft = Offset(body, size.height * 0.3f), size = Size(nub, size.height * 0.4f))
 -        val inner = body - stroke * 4
 -        // Five segments with a hair between them, as many lit as the charge fills (at least one while there is any charge).
 -        val segments = 5
@@ -389,26 +560,33 @@ index 85ae416..0674db1 100644
 -                else -> continue
 -            }
 -            drawRect(shade, topLeft = Offset(stroke * 2 + i * (width + gap), stroke * 2), size = Size(width, size.height - stroke * 4))
-+        val end = pad + inner * shown
 +        val fill = if (low) Danger else color
-+        if (!charging) {
++        fun drawBattery() {
++            // The outline is drawn inside the box: a stroke is centred on its edge, so the rectangle is pulled in by half of it.
++            drawRect(color, topLeft = Offset(stroke / 2, stroke / 2), size = Size(body - stroke, size.height - stroke), style = Stroke(stroke))
++            drawRect(color, topLeft = Offset(body, size.height * 0.3f), size = Size(nub, size.height * 0.4f))
 +            if (shown > 0f) drawRect(fill, Offset(pad, pad), Size(inner * shown, barHeight))
++        }
++        if (!charging) {
++            drawBattery()
 +        } else {
-+            // The plug in the middle, with a gap around it where the bar does not reach.
-+            val w = 6.dp.toPx()
++            // The plug, from the top: two prongs, the body, the cord. It sticks out above and below the battery.
++            val over = 2.5f * unit
++            val top = -over
++            val width = 7f * unit
++            val left = pad + inner / 2 - width / 2
++            val prong = 1.6f * unit
++            val parts = listOf(
++                androidx.compose.ui.geometry.Rect(left + 1.2f * unit, top, left + 1.2f * unit + prong, top + 4f * unit),
++                androidx.compose.ui.geometry.Rect(left + width - 1.2f * unit - prong, top, left + width - 1.2f * unit, top + 4f * unit),
++                androidx.compose.ui.geometry.Rect(left, top + 4f * unit, left + width, top + 9f * unit),
++                androidx.compose.ui.geometry.Rect(left + width / 2 - prong / 2, top + 9f * unit, left + width / 2 + prong / 2, size.height + over),
++            )
 +            val gap = 1.dp.toPx()
-+            val plugLeft = pad + inner / 2 - w / 2
-+            val plugRight = plugLeft + w
-+            val leftEnd = minOf(end, plugLeft - gap)
-+            if (leftEnd > pad) drawRect(fill, Offset(pad, pad), Size(leftEnd - pad, barHeight))
-+            val rightStart = plugRight + gap
-+            if (end > rightStart) drawRect(fill, Offset(rightStart, pad), Size(end - rightStart, barHeight))
-+            val h = barHeight
-+            val prong = 1.2.dp.toPx()
-+            drawRect(color, Offset(plugLeft + w * 0.25f - prong / 2, pad), Size(prong, h * 0.3f))
-+            drawRect(color, Offset(plugLeft + w * 0.75f - prong / 2, pad), Size(prong, h * 0.3f))
-+            drawRect(color, Offset(plugLeft, pad + h * 0.3f), Size(w, h * 0.35f))
-+            drawRect(color, Offset(plugLeft + w / 2 - prong / 2, pad + h * 0.65f), Size(prong, h * 0.35f))
++            val cut = Path().apply { parts.forEach { addRect(it.inflate(gap)) } }
++            // The battery is drawn everywhere but in the gap round the plug, then the plug itself.
++            clipPath(cut, ClipOp.Difference) { drawBattery() }
++            parts.forEach { drawRect(color, it.topLeft, it.size) }
          }
      }
  }
@@ -445,6 +623,80 @@ index 567326d..c583d72 100644
              BatteryCell(battery, Color.White, Modifier.size(width = 28.dp, height = 15.dp), sweep = { sweep.value })
              Spacer(Modifier.width(8.dp))
              MetroText("${battery.percent}%", size = 18.sp, color = Color.White)
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/settings/IconPickDialog.kt b/app/src/main/java/com/metrowin/launcher/ui/settings/IconPickDialog.kt
+index 3024f6d..26fb1d0 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/settings/IconPickDialog.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/settings/IconPickDialog.kt
+@@ -1,6 +1,13 @@
+ package com.metrowin.launcher.ui.settings
+ 
++import android.net.Uri
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.compose.foundation.Image
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.ui.platform.LocalContext
++import com.metrowin.launcher.ui.actioncenter.MetroToast
++import kotlinx.coroutines.launch
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.border
+ import androidx.compose.foundation.layout.Arrangement
+@@ -62,17 +69,29 @@ fun IconPickDialog(
+     preview: suspend (String, String, Int) -> ImageBitmap?,
+     onChange: ((LauncherSettings) -> LauncherSettings) -> Unit,
+     onClose: () -> Unit,
++    /** Keeps a picture of the user's as an icon: the name of the file kept, or null when it could not be read. */
++    saveImage: suspend (Uri) -> String? = { null },
+ ) {
+     var pack by remember { mutableStateOf<IconPackInfo?>(null) }
+     fun choose(pick: IconPick?) {
+         onChange { it.copy(iconPicks = IconPicks.with(it.iconPicks, ids, pick)) }
+         onClose()
+     }
++    val context = LocalContext.current
++    val scope = rememberCoroutineScope()
++    // The picture comes from the picker of the phone (any image app: Files, Gallery, Photos).
++    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
++        if (uri != null) scope.launch {
++            val name = saveImage(uri)
++            if (name != null) choose(IconPick(IconPick.IMAGE, name)) else MetroToast.show(context.applicationContext, R.string.iconpick_image_failed)
++        }
++    }
+     DialogFrame(onCancel = onClose, title = stringResource(R.string.iconpick_title)) {
+         val chosen = pack
+         if (chosen == null) {
+             Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+                 PickRow(stringResource(R.string.iconpick_reset_default), "iconpick:default") { choose(null) }
++                PickRow(stringResource(R.string.iconpick_image), "iconpick:image") { imagePicker.launch("image/*") }
+                 PickRow(stringResource(R.string.iconpick_own), "iconpick:own") { choose(IconPick("")) }
+                 packs.forEachIndexed { index, info ->
+                     PickRow(info.label, "iconpick:pack:$index") { if (ids.size == 1) pack = info else choose(IconPick(info.packageName)) }
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPage.kt b/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPage.kt
+index daafb28..7800729 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPage.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPage.kt
+@@ -37,7 +37,8 @@ fun ColumnScope.IconsSettings(env: SettingsEnv) {
+             tag = "icons:pack", id = "icons.pack",
+         )
+     }
+-    if (packs.isNotEmpty()) IconsPerApp(env)
++    // Always there: an app can have a picture of its own even when no icon pack is installed.
++    IconsPerApp(env)
+     ActionSetting(
+         text = stringResource(R.string.icons_pack_find),
+         onClick = {
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPerApp.kt b/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPerApp.kt
+index 9084f5f..8136b23 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPerApp.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPerApp.kt
+@@ -71,6 +71,7 @@ fun ColumnScope.IconsPerApp(env: SettingsEnv) {
+ private fun describe(value: String?, env: SettingsEnv): String? {
+     val pick = IconPick.parse(value) ?: return null
+     if (pick.pack.isEmpty()) return stringResource(R.string.iconpick_own)
++    if (pick.pack == IconPick.IMAGE) return stringResource(R.string.iconpick_image)
+     val label = env.iconPacks.firstOrNull { it.packageName == pick.pack }?.label ?: pick.pack
+     return if (pick.drawable == null) label else label + " · " + pick.drawable.replace('_', ' ')
+ }
 diff --git a/app/src/main/java/com/metrowin/launcher/ui/settings/NavOrderSetting.kt b/app/src/main/java/com/metrowin/launcher/ui/settings/NavOrderSetting.kt
 index e14f8b8..dfbee97 100644
 --- a/app/src/main/java/com/metrowin/launcher/ui/settings/NavOrderSetting.kt
@@ -468,6 +720,19 @@ index 779359a..11da69e 100644
      <string name="ss_networks">Netze in der Nähe</string>
      <string name="ss_scanning">Suche Netze…</string>
      <string name="ss_secured">gesichert</string>
+diff --git a/app/src/main/res/values-de/strings_iconpick.xml b/app/src/main/res/values-de/strings_iconpick.xml
+index 62fd833..2bbb1c5 100644
+--- a/app/src/main/res/values-de/strings_iconpick.xml
++++ b/app/src/main/res/values-de/strings_iconpick.xml
+@@ -9,6 +9,8 @@
+     <string name="iconpick_clear_selection">Auswahl aufheben</string>
+     <string name="iconpick_reset_default">Standard verwenden</string>
+     <string name="iconpick_own">Das Symbol der App</string>
++    <string name="iconpick_image">Ein Bild vom Telefon</string>
++    <string name="iconpick_image_failed">Die Datei konnte nicht als Bild gelesen werden.</string>
+     <string name="iconpick_whole_pack">Alles aus diesem Paket</string>
+     <string name="iconpick_search">Symbole suchen</string>
+     <string name="iconpick_empty">Kein Symbol passt.</string>
 diff --git a/app/src/main/res/values-es/strings.xml b/app/src/main/res/values-es/strings.xml
 index d63b5be..a2ee51e 100644
 --- a/app/src/main/res/values-es/strings.xml
@@ -480,6 +745,19 @@ index d63b5be..a2ee51e 100644
      <string name="ss_networks">Redes cercanas</string>
      <string name="ss_scanning">Buscando redes…</string>
      <string name="ss_secured">protegida</string>
+diff --git a/app/src/main/res/values-es/strings_iconpick.xml b/app/src/main/res/values-es/strings_iconpick.xml
+index abd53ca..30a7341 100644
+--- a/app/src/main/res/values-es/strings_iconpick.xml
++++ b/app/src/main/res/values-es/strings_iconpick.xml
+@@ -9,6 +9,8 @@
+     <string name="iconpick_clear_selection">Quitar la selección</string>
+     <string name="iconpick_reset_default">Usar el predeterminado</string>
+     <string name="iconpick_own">El icono de la app</string>
++    <string name="iconpick_image">Una imagen del teléfono</string>
++    <string name="iconpick_image_failed">No se pudo leer el archivo como imagen.</string>
+     <string name="iconpick_whole_pack">Todo de este paquete</string>
+     <string name="iconpick_search">buscar iconos</string>
+     <string name="iconpick_empty">Ningún icono coincide.</string>
 diff --git a/app/src/main/res/values-fr/strings.xml b/app/src/main/res/values-fr/strings.xml
 index c5635ea..153a88a 100644
 --- a/app/src/main/res/values-fr/strings.xml
@@ -492,6 +770,19 @@ index c5635ea..153a88a 100644
      <string name="ss_networks">Réseaux à proximité</string>
      <string name="ss_scanning">Recherche de réseaux…</string>
      <string name="ss_secured">sécurisé</string>
+diff --git a/app/src/main/res/values-fr/strings_iconpick.xml b/app/src/main/res/values-fr/strings_iconpick.xml
+index f5b09ac..4d42044 100644
+--- a/app/src/main/res/values-fr/strings_iconpick.xml
++++ b/app/src/main/res/values-fr/strings_iconpick.xml
+@@ -9,6 +9,8 @@
+     <string name="iconpick_clear_selection">Effacer la sélection</string>
+     <string name="iconpick_reset_default">Utiliser celui par défaut</string>
+     <string name="iconpick_own">L\'icône de l\'appli</string>
++    <string name="iconpick_image">Une image du téléphone</string>
++    <string name="iconpick_image_failed">Ce fichier n\'a pas pu être lu comme image.</string>
+     <string name="iconpick_whole_pack">Tout de ce pack</string>
+     <string name="iconpick_search">chercher des icônes</string>
+     <string name="iconpick_empty">Aucune icône ne correspond.</string>
 diff --git a/app/src/main/res/values-it/strings.xml b/app/src/main/res/values-it/strings.xml
 index b6c88eb..1dd3bc1 100644
 --- a/app/src/main/res/values-it/strings.xml
@@ -504,6 +795,19 @@ index b6c88eb..1dd3bc1 100644
      <string name="ss_networks">Reti vicine</string>
      <string name="ss_scanning">Cerco le reti…</string>
      <string name="ss_secured">protetta</string>
+diff --git a/app/src/main/res/values-it/strings_iconpick.xml b/app/src/main/res/values-it/strings_iconpick.xml
+index 5723fd6..ac8007d 100644
+--- a/app/src/main/res/values-it/strings_iconpick.xml
++++ b/app/src/main/res/values-it/strings_iconpick.xml
+@@ -9,6 +9,8 @@
+     <string name="iconpick_clear_selection">Annulla la selezione</string>
+     <string name="iconpick_reset_default">Usa il predefinito</string>
+     <string name="iconpick_own">L\'icona dell\'app</string>
++    <string name="iconpick_image">Un\'immagine del telefono</string>
++    <string name="iconpick_image_failed">Impossibile leggere il file come immagine.</string>
+     <string name="iconpick_whole_pack">Tutto da questo pack</string>
+     <string name="iconpick_search">cerca icone</string>
+     <string name="iconpick_empty">Nessuna icona corrisponde.</string>
 diff --git a/app/src/main/res/values-pt/strings.xml b/app/src/main/res/values-pt/strings.xml
 index 0e8ea70..f39ea66 100644
 --- a/app/src/main/res/values-pt/strings.xml
@@ -516,6 +820,19 @@ index 0e8ea70..f39ea66 100644
      <string name="ss_networks">Redes próximas</string>
      <string name="ss_scanning">A procurar redes…</string>
      <string name="ss_secured">protegida</string>
+diff --git a/app/src/main/res/values-pt/strings_iconpick.xml b/app/src/main/res/values-pt/strings_iconpick.xml
+index 1e11c95..6007b25 100644
+--- a/app/src/main/res/values-pt/strings_iconpick.xml
++++ b/app/src/main/res/values-pt/strings_iconpick.xml
+@@ -9,6 +9,8 @@
+     <string name="iconpick_clear_selection">Limpar a seleção</string>
+     <string name="iconpick_reset_default">Usar o padrão</string>
+     <string name="iconpick_own">O ícone do app</string>
++    <string name="iconpick_image">Uma imagem do telefone</string>
++    <string name="iconpick_image_failed">Não foi possível ler o arquivo como imagem.</string>
+     <string name="iconpick_whole_pack">Tudo deste pacote</string>
+     <string name="iconpick_search">buscar ícones</string>
+     <string name="iconpick_empty">Nenhum ícone corresponde.</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
 index c843770..c19d56a 100644
 --- a/app/src/main/res/values/strings.xml
@@ -528,6 +845,19 @@ index c843770..c19d56a 100644
      <string name="ss_networks">Networks nearby</string>
      <string name="ss_scanning">Looking for networks…</string>
      <string name="ss_secured">secured</string>
+diff --git a/app/src/main/res/values/strings_iconpick.xml b/app/src/main/res/values/strings_iconpick.xml
+index 103bef2..9a331ef 100644
+--- a/app/src/main/res/values/strings_iconpick.xml
++++ b/app/src/main/res/values/strings_iconpick.xml
+@@ -9,6 +9,8 @@
+     <string name="iconpick_clear_selection">Clear the selection</string>
+     <string name="iconpick_reset_default">Use the default</string>
+     <string name="iconpick_own">The icon of the app</string>
++    <string name="iconpick_image">An image from your phone</string>
++    <string name="iconpick_image_failed">That file could not be read as a picture.</string>
+     <string name="iconpick_whole_pack">Everything from this pack</string>
+     <string name="iconpick_search">search icons</string>
+     <string name="iconpick_empty">No icon matches.</string>
 diff --git a/app/src/test/java/com/metrowin/launcher/NavModelTest.kt b/app/src/test/java/com/metrowin/launcher/NavModelTest.kt
 index bd82a60..2885235 100644
 --- a/app/src/test/java/com/metrowin/launcher/NavModelTest.kt
