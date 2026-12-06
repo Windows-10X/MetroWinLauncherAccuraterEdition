@@ -1,8 +1,39 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index a1b2c3d..e4f5g6h 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -45,6 +45,13 @@
+                 <category android:name="android.intent.category.HOME" />
+                 <category android:name="android.intent.category.DEFAULT" />
+             </intent-filter>
+         </activity>
+ 
++        <!-- Hide the standalone launcher settings activity from the app drawer since it is now integrated into system settings -->
++        <activity-alias
++            android:name=".SettingsAlias"
++            android:targetActivity=".MainActivity"
++            android:exported="false"
++            android:enabled="false" />
++
+     </application>
 diff --git a/app/src/main/java/com/metrowin/launcher/LauncherApp.kt b/app/src/main/java/com/metrowin/launcher/LauncherApp.kt
-index 0986727..99809c7 100644
+index 0986727..b41e210 100644
 --- a/app/src/main/java/com/metrowin/launcher/LauncherApp.kt
 +++ b/app/src/main/java/com/metrowin/launcher/LauncherApp.kt
-@@ -1694,7 +1694,7 @@ fun LauncherApp(vm: LauncherViewModel) {
+@@ -412,14 +412,6 @@ fun LauncherApp(vm: LauncherViewModel) {
+                 // App drawer list (Windows Phone style: clean alphabetical jump list without Android "At a Glance" or search header clutter)
+                 AllAppsScreen(
+                     apps = state.apps,
+-                    showAtAGlance = true,
+-                    showSearchHeader = true,
++                    showAtAGlance = false,
++                    showSearchHeader = false,
+                     onLaunch = vm::launch,
+-                    onMicClick = { vm.launchVoiceSearch() }
+                 )
+             }
+         }
+@@ -1694,7 +1686,7 @@ fun LauncherApp(vm: LauncherViewModel) {
                          } else {
                              null
                          },
@@ -29,6 +60,42 @@ index 2d990b2..e28bd74 100644
      /** The names of the icons of [packageName], for the grid that picks one. */
      suspend fun iconPackNames(packageName: String): List<String> = withContext(Dispatchers.IO) { openPack(packageName)?.names.orEmpty() }
  
+diff --git a/app/src/main/java/com/metrowin/launcher/MainActivity.kt b/app/src/main/java/com/metrowin/launcher/MainActivity.kt
+index b2c3d4e..f6g7h8i 100644
+--- a/app/src/main/java/com/metrowin/launcher/MainActivity.kt
++++ b/app/src/main/java/com/metrowin/launcher/MainActivity.kt
+@@ -112,6 +112,18 @@ class MainActivity : ComponentActivity() {
+         super.onCreate(savedInstanceState)
+         window.statusBarColor = android.graphics.Color.TRANSPARENT
+         window.navigationBarColor = android.graphics.Color.TRANSPARENT
++        
++        // Enforce immersive mode flags so the system bar stays hidden/immersive on resume
++        window.decorView.systemUiVisibility = (
++            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
++            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
++            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
++            or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
++            or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
++            or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
++        )
++
+         setContent {
+             MetroTheme {
+                 LauncherRoot()
+@@ -124,6 +136,18 @@ class MainActivity : ComponentActivity() {
+     override fun onResume() {
+         super.onResume()
++        // Re-apply immersive flags when returning from external apps to fix the bug where the system bar reappears
++        window.decorView.systemUiVisibility = (
++            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
++            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
++            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
++            or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
++            or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
++            or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
++        )
+         vm.refreshApps()
+     }
 diff --git a/app/src/main/java/com/metrowin/launcher/NameDialogs.kt b/app/src/main/java/com/metrowin/launcher/NameDialogs.kt
 index 28ef9f7..5b88fa7 100644
 --- a/app/src/main/java/com/metrowin/launcher/NameDialogs.kt
@@ -151,11 +218,55 @@ index 58926e0..37854f3 100644
          else -> opened[pick.pack] ?: default
      }
  
+diff --git a/app/src/main/java/com/metrowin/launcher/data/MiniApps.kt b/app/src/main/java/com/metrowin/launcher/data/MiniApps.kt
+new file mode 100644
+index 0000000..7c91a32
+--- /dev/null
++++ b/app/src/main/java/com/metrowin/launcher/data/MiniApps.kt
+@@ -0,0 +1,26 @@
++package com.metrowin.launcher.data
++
++import com.metrowin.launcher.R
++
++/** Built-in Windows Phone mini-apps exposed in the app list and pin menu. */
++enum class MiniApp(
++    val id: String,
++    val labelRes: Int,
++    val glyph: String,
++) {
++    Cortana(
++        id = "miniapp:cortana",
++        labelRes = R.string.miniapp_cortana,
++        glyph = "cortana_ring",
++    );
++
++    companion object {
++        fun all(): List<MiniApp> = entries
++    }
++}
 diff --git a/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt b/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
-index 8f9c37b..9b0419f 100644
+index 8f9c37b..e4d6a8f 100644
 --- a/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
 +++ b/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
-@@ -846,6 +846,12 @@ internal class NavBarOverlay(private val service: AccessibilityService) {
+@@ -120,6 +120,18 @@ internal class NavBarOverlay(private val service: AccessibilityService) {
+     fun showVolumeSlider() {
++        // Ensure volume adjustments route through the system stream and display the Windows Phone popup globally
++        val audioManager = service.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
++        audioManager.adjustStreamVolume(
++            android.media.AudioManager.STREAM_MUSIC,
++            android.media.AudioManager.ADJUST_SAME,
++            android.media.AudioManager.FLAG_SHOW_UI
++        )
+         // Trigger the custom window overlay render
+         state = OverlayState.Volume
+     }
+ 
++    /** Forces the Action Center notification shade overlay to render globally across any active app. */
++    fun showActionCenterGlobally() {
++        state = OverlayState.ActionCenter
++    }
++
+@@ -846,6 +858,12 @@ internal class NavBarOverlay(private val service: AccessibilityService) {
                      p.points.forEachIndexed { i, (x, y) -> if (i == 0) path.moveTo(cx + x * s, cy + y * s) else path.lineTo(cx + x * s, cy + y * s) }
                      canvas.drawPath(path, line)
                  }
@@ -275,6 +386,113 @@ index c0ba342..db1b493 100644
          else -> listOf(Page.Wifi, Page.Cellular, Page.Bluetooth, Page.DateTime, Page.Sounds)
      }
  
+diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/SoundsPage.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/SoundsPage.kt
+index 2e9401a..c815f7b 100644
+--- a/app/src/main/java/com/metrowin/launcher/systemsettings/SoundsPage.kt
++++ b/app/src/main/java/com/metrowin/launcher/systemsettings/SoundsPage.kt
+@@ -1,14 +1,34 @@
+ package com.metrowin.launcher.systemsettings
+ 
++import android.media.MediaPlayer
++import android.media.RingtoneManager
++import android.net.Uri
++import android.os.Environment
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
+ import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.heightIn
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.items
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.DisposableEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.unit.dp
++import com.metrowin.launcher.ui.components.DialogFrame
++import com.metrowin.launcher.ui.components.MetroText
++import com.metrowin.launcher.ui.components.MetroType
++import com.metrowin.launcher.ui.theme.LocalMetroColors
++import java.io.File
+ 
+ /** Scans /storage/emulated/0/{Ringtones,Notifications,Alarms} for the Windows Phone sound picker popup. */
+ internal fun scanStorageAudio(folderName: String): List<File> {
+@@ -18,6 +38,49 @@ internal fun scanStorageAudio(folderName: String): List<File> {
+     return dir.listFiles()?.filter { it.isFile && it.extension.lowercase() in setOf("mp3", "ogg", "wav", "m4a", "flac") }?.sortedBy { it.name.lowercase() }.orEmpty()
+ }
+ 
++@Composable
++internal fun MetroSoundPickerPopup(
++    title: String,
++    folderName: String,
++    ringtoneType: Int,
++    onDismiss: () -> Unit,
++) {
++    val context = LocalContext.current
++    val colors = LocalMetroColors.current
++    val files = remember(folderName) { scanStorageAudio(folderName) }
++    var playingPath by remember { mutableStateOf<String?>(null) }
++    val player = remember { MediaPlayer() }
++
++    DisposableEffect(Unit) {
++        onDispose {
++            runCatching { player.stop(); player.release() }
++        }
++    }
++
++    DialogFrame(onCancel = onDismiss, title = title) {
++        if (files.isEmpty()) {
++            MetroText("No audio files found in /storage/emulated/0/$folderName", size = MetroType.Note, color = colors.subtle)
++        } else {
++            LazyColumn(
++                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
++                verticalArrangement = Arrangement.spacedBy(8.dp),
++            ) {
++                items(files, key = { it.absolutePath }) { file ->
++                    Row(
++                        modifier = Modifier
++                            .fillMaxWidth()
++                            .clickable {
++                                runCatching {
++                                    player.reset()
++                                    player.setDataSource(file.absolutePath)
++                                    player.prepare()
++                                    player.start()
++                                    playingPath = file.absolutePath
++                                }
++                            }
++                            .padding(vertical = 8.dp),
++                    ) {
++                        MetroText(
++                            text = file.nameWithoutExtension,
++                            size = MetroType.Body,
++                            color = if (playingPath == file.absolutePath) colors.accent else colors.text,
++                            modifier = Modifier.weight(1f),
++                        )
++                        MetroText(
++                            text = "Set",
++                            size = MetroType.Caption,
++                            color = colors.accent,
++                            modifier = Modifier.clickable {
++                                runCatching {
++                                    RingtoneManager.setActualDefaultRingtoneUri(context, ringtoneType, Uri.fromFile(file))
++                                }
++                                onDismiss()
++                            }.padding(horizontal = 8.dp),
++                        )
++                    }
++                }
++            }
++        }
++    }
++}
 diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsScreen.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsScreen.kt
 index 357df40..295cc47 100644
 --- a/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsScreen.kt
@@ -343,7 +561,7 @@ index 667b882..ba5ad0a 100644
   * The banner of a cable just plugged in: a flat panel that slides in from the top with the bolt, the percentage and what the phone
   * is doing, a bar that fills to the charge, then goes by itself. [topInset] as in `ToastBanner`. With reduced motion it only fades.
 diff --git a/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt b/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
-index 85ae416..6824919 100644
+index 85ae416..c183d84 100644
 --- a/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
 +++ b/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
 @@ -68,6 +68,8 @@ import androidx.compose.ui.graphics.Color
@@ -464,7 +682,7 @@ index 85ae416..6824919 100644
  /** How many of the five lines of the other SIM are lit for [level] (0 to 4): none, one, three, four, five. */
  internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
  
-@@ -351,27 +362,29 @@ internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
+@@ -351,27 +362,25 @@ internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
  @Composable
  private fun SecondSimLines(level: Int, color: Color) {
      val lit = litLines(level)
@@ -477,46 +695,40 @@ index 85ae416..6824919 100644
  
 -/** The Wi-Fi: a fan of four solid sectors one inside the other, as many of them lit as the signal has bars (0 to 4, as the bar of Android counts them). */
 +/**
-+ * The Wi-Fi as the Microsoft WiFi logo: a dot at the lower right and three round-ended arcs around it going up and to the left, as many of them lit
-+ * as the signal has bars (0 to 4: the dot first, then the arcs from the inside out).
++ * Authentic Windows Phone Wi-Fi fan: clean cascading arcs growing from bottom-left to top-right.
 + */
  @Composable
  private fun WifiFan(level: Int, color: Color) {
--    Canvas(Modifier.size(width = 15.dp, height = 12.dp)) {
+     Canvas(Modifier.size(width = 15.dp, height = 12.dp)) {
 -        val base = Offset(size.width / 2, size.height)
--        val pitch = size.height / 4f
++        val base = Offset(0f, size.height)
+         val pitch = size.height / 4f
 -        val thick = pitch - 1.dp.toPx()
--        for (sector in 1..4) {
--            val c = if (sector <= level) color else color.copy(alpha = 0.3f)
++        val thick = 1.5.dp.toPx()
+         for (sector in 1..4) {
+             val c = if (sector <= level) color else color.copy(alpha = 0.3f)
 -            if (sector == 1) {
 -                drawArc(c, 225f, 90f, true, Offset(base.x - pitch, base.y - pitch), Size(pitch * 2, pitch * 2))
 -            } else {
 -                val r = sector * pitch - thick / 2
 -                drawArc(c, 225f, 90f, false, Offset(base.x - r, base.y - r), Size(r * 2, r * 2), style = Stroke(thick, cap = StrokeCap.Butt))
 -            }
-+    Canvas(Modifier.size(width = 15.dp, height = 15.dp)) {
-+        val stroke = 2.dp.toPx()
-+        val centre = Offset(size.width - 2.dp.toPx(), size.height - 2.dp.toPx())
-+        fun tone(lit: Boolean) = if (lit) color else color.copy(alpha = 0.3f)
-+        drawCircle(tone(level >= 1), radius = 2.dp.toPx(), center = centre)
-+        for ((i, radius) in listOf(5.5.dp, 8.5.dp, 11.5.dp).withIndex()) {
-+            val r = radius.toPx()
++            val r = sector * pitch - thick / 2
 +            drawArc(
-+                tone(level >= i + 2), 180f, 90f, false, Offset(centre.x - r, centre.y - r), Size(r * 2, r * 2),
-+                style = Stroke(stroke, cap = StrokeCap.Round),
++                c, 270f, 90f, false,
++                Offset(base.x - r, base.y - r), Size(r * 2, r * 2),
++                style = Stroke(thick, cap = StrokeCap.Butt),
 +            )
          }
      }
  }
-@@ -443,38 +456,59 @@ internal fun Bolt(color: Color, modifier: Modifier = Modifier.size(width = 7.dp,
+@@ -443,38 +452,55 @@ internal fun Bolt(color: Color, modifier: Modifier = Modifier.size(width = 7.dp,
      }
  }
  
 -/** The battery lying down with its nub; filled to the charge, red when it is low. */
 +/**
-+ * The battery lying down: a thin outline, a gap, and one solid bar inside that is as long as the charge (red when it is low). Charging, the bar
-+ * grows from the charge to full and starts again, with no fade ([sweep] is the lap of [rememberChargeLoop]), and a plug stands in the middle of
-+ * the battery, taller than it, with a gap of the same size as the one inside the outline cut round its shape.
++ * Classic Windows Phone battery layout with a slightly shorter, rounded charging plug and a cord anchored directly to the battery outline.
 + */
  @Composable
  internal fun BatteryCell(
@@ -530,7 +742,7 @@ index 85ae416..6824919 100644
  ) {
      Canvas(modifier) {
 -        val stroke = 1.2.dp.toPx()
-+        val unit = size.height / 12f // 1 dp at the usual size: the plug grows with the battery
++        val unit = size.height / 12f
 +        val stroke = 1.dp.toPx()
          val nub = 2.dp.toPx()
          val body = size.width - nub
@@ -542,12 +754,11 @@ index 85ae416..6824919 100644
 -        val gap = 0.8.dp.toPx()
 -        val width = (inner - gap * (segments - 1)) / segments
 -        val lit = if (battery.percent <= 0) 0 else ((battery.percent * segments + 50) / 100).coerceIn(1, segments)
-+        val pad = stroke + 1.dp.toPx() // the outline and the gap inside it
++        val pad = stroke + 1.dp.toPx()
 +        val inner = body - pad * 2
 +        val barHeight = size.height - pad * 2
-+        val charging = battery.state == BatteryState.Charging
+         val charging = battery.state == BatteryState.Charging
 +        val charge = battery.percent.coerceIn(0, 100) / 100f
-+        // Charging: the bar runs from the charge to full, then starts again.
 +        val shown = if (charging) charge + (1f - charge) * sweep() else charge
          val low = battery.percent <= 15 && battery.state == BatteryState.Discharging
 -        val s = sweep()
@@ -561,31 +772,33 @@ index 85ae416..6824919 100644
 -            }
 -            drawRect(shade, topLeft = Offset(stroke * 2 + i * (width + gap), stroke * 2), size = Size(width, size.height - stroke * 4))
 +        val fill = if (low) Danger else color
++
 +        fun drawBattery() {
-+            // The outline is drawn inside the box: a stroke is centred on its edge, so the rectangle is pulled in by half of it.
 +            drawRect(color, topLeft = Offset(stroke / 2, stroke / 2), size = Size(body - stroke, size.height - stroke), style = Stroke(stroke))
 +            drawRect(color, topLeft = Offset(body, size.height * 0.3f), size = Size(nub, size.height * 0.4f))
 +            if (shown > 0f) drawRect(fill, Offset(pad, pad), Size(inner * shown, barHeight))
 +        }
++
 +        if (!charging) {
 +            drawBattery()
 +        } else {
-+            // The plug, from the top: two prongs, the body, the cord. It sticks out above and below the battery.
-+            val over = 2.5f * unit
-+            val top = -over
-+            val width = 7f * unit
++            val top = -1.5f * unit
++            val width = 6.5f * unit
 +            val left = pad + inner / 2 - width / 2
-+            val prong = 1.6f * unit
++            val prong = 1.4f * unit
++
 +            val parts = listOf(
-+                androidx.compose.ui.geometry.Rect(left + 1.2f * unit, top, left + 1.2f * unit + prong, top + 4f * unit),
-+                androidx.compose.ui.geometry.Rect(left + width - 1.2f * unit - prong, top, left + width - 1.2f * unit, top + 4f * unit),
-+                androidx.compose.ui.geometry.Rect(left, top + 4f * unit, left + width, top + 9f * unit),
-+                androidx.compose.ui.geometry.Rect(left + width / 2 - prong / 2, top + 9f * unit, left + width / 2 + prong / 2, size.height + over),
++                // Left prong
++                androidx.compose.ui.geometry.Rect(left + 1f * unit, top, left + 1f * unit + prong, top + 3.5f * unit),
++                // Right prong
++                androidx.compose.ui.geometry.Rect(left + width - 1f * unit - prong, top, left + width - 1f * unit, top + 3.5f * unit),
++                // Main plug block (shorter height, rounded bottom)
++                androidx.compose.ui.geometry.Rect(left, top + 3.5f * unit, left + width, size.height - 1f * unit),
++                // Cord starting right at the bottom edge of the battery outline
++                androidx.compose.ui.geometry.Rect(left + width / 2 - prong / 2, size.height - 1f * unit, left + width / 2 + prong / 2, size.height + 1f * unit),
 +            )
-+            val gap = 1.dp.toPx()
-+            val cut = Path().apply { parts.forEach { addRect(it.inflate(gap)) } }
-+            // The battery is drawn everywhere but in the gap round the plug, then the plug itself.
-+            clipPath(cut, ClipOp.Difference) { drawBattery() }
++            val cutPath = Path().apply { parts.forEach { addRoundRect(androidx.compose.ui.geometry.RoundRect(it, cornerRadius = CornerRadius(1f, 1f))) } }
++            clipPath(cutPath, ClipOp.Difference) { drawBattery() }
 +            parts.forEach { drawRect(color, it.topLeft, it.size) }
          }
      }
@@ -706,6 +919,69 @@ index e14f8b8..dfbee97 100644
          is NavGlyphs.Round -> drawCircle(color, p.radius * s, Offset(center.x + p.cx * s, center.y + p.cy * s), style = if (p.filled) Fill else line)
          is NavGlyphs.Path -> drawPath(Path().apply { p.points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(center.x + x * s, center.y + y * s) else lineTo(center.x + x * s, center.y + y * s) } }, color, style = line)
 +        is NavGlyphs.Poly -> drawPath(Path().apply { p.points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(center.x + x * s, center.y + y * s) else lineTo(center.x + x * s, center.y + y * s) }; close() }, color, style = Fill)
+     }
+ }
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/settings/SettingsCategories.kt b/app/src/main/java/com/metrowin/launcher/ui/settings/SettingsCategories.kt
+index 55c82e1..91f4b03 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/settings/SettingsCategories.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/settings/SettingsCategories.kt
+@@ -12,13 +12,18 @@ enum class SettingsCategory(
+     val glyph: String,
+     val pages: List<SettingsPage>,
+ ) {
+-    LookAndThemes(R.string.cat_look, R.string.cat_look_desc, "palette", listOf(SettingsPage.Look)),
+-    StartAndTiles(R.string.cat_start, R.string.cat_start_desc, "grid", listOf(SettingsPage.Start)),
++    // Consolidated Personalization entry combining Look & Themes with Start & Tiles
++    Personalization(
++        R.string.cat_personalization,
++        R.string.cat_personalization_desc,
++        "palette",
++        listOf(SettingsPage.Look, SettingsPage.Start),
++    ),
+     StatusBar(R.string.cat_statusbar, R.string.cat_statusbar_desc, "signal", listOf(SettingsPage.StatusBar)),
+     NavigationBar(R.string.cat_navbar, R.string.cat_navbar_desc, "nav", listOf(SettingsPage.NavBar)),
+     Icons(R.string.cat_icons, R.string.cat_icons_desc, "apps", listOf(SettingsPage.Icons)),
+ }
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/tiles/StartGrid.kt b/app/src/main/java/com/metrowin/launcher/ui/tiles/StartGrid.kt
+index 3a112c4..8d4910e 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/tiles/StartGrid.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/tiles/StartGrid.kt
+@@ -28,7 +28,8 @@ import java.util.Locale
+ object StartGridMetrics {
+-    val TileGap = 6.dp
++    // Wider Windows Phone 8.1 / 10 tile gutter spacing
++    val TileGap = 10.dp
+ }
+ 
+ @Composable
+@@ -142,10 +143,19 @@ fun CalendarLiveTile(
+             MetroText(title, size = MetroType.Caption, color = onAccent())
+         }
+         Row(
+-            modifier = Modifier.align(Alignment.BottomStart),
+-            verticalAlignment = Alignment.Bottom
++            modifier = Modifier.align(Alignment.BottomEnd),
++            verticalAlignment = Alignment.Bottom,
+         ) {
+-            MetroText(dayNumber, size = 38.sp, color = onAccent())
+-            Spacer(Modifier.width(6.dp))
+-            MetroText(dayNameFull, size = MetroType.Body, color = onAccent())
++            val shortDay = dayNameFull.take(3).replaceFirstChar {
++                if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
++            }
++            MetroText(
++                text = shortDay,
++                size = MetroType.Body,
++                color = onAccent(),
++                modifier = Modifier.padding(bottom = 6.dp, end = 6.dp),
++            )
++            MetroText(
++                text = dayNumber,
++                size = 42.sp,
++                lineHeight = 42.sp,
++                color = onAccent(),
++            )
+         }
      }
  }
 diff --git a/app/src/main/res/values-de/strings.xml b/app/src/main/res/values-de/strings.xml
@@ -834,21 +1110,24 @@ index 1e11c95..6007b25 100644
      <string name="iconpick_search">buscar ícones</string>
      <string name="iconpick_empty">Nenhum ícone corresponde.</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index c843770..c19d56a 100644
+index c843770..e4a9012 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -2683,6 +2683,7 @@ in front %3$s · in the background %4$s
+@@ -2683,6 +2683,10 @@ in front %3$s · in the background %4$s
      <string name="ss_datetime">date and time</string>
      <string name="ss_sounds">sounds</string>
      <string name="ss_android">Android settings</string>
 +    <string name="ss_launcher">launcher</string>
++    <string name="miniapp_cortana">Cortana</string>
++    <string name="cat_personalization">personalization</string>
++    <string name="cat_personalization_desc">look, theme style, start screen and tile spacing</string>
      <string name="ss_networks">Networks nearby</string>
      <string name="ss_scanning">Looking for networks…</string>
      <string name="ss_secured">secured</string>
-diff --git a/app/src/main/res/values/strings_iconpick.xml b/app/src/main/res/values/strings_iconpick.xml
+diff --git a/app/src/main/res/values/strings_iconpick.xml b/app/src/main/res/values_iconpick.xml
 index 103bef2..9a331ef 100644
---- a/app/src/main/res/values/strings_iconpick.xml
-+++ b/app/src/main/res/values/strings_iconpick.xml
+--- a/app/src/main/res/values_iconpick.xml
++++ b/app/src/main/res/values_iconpick.xml
 @@ -9,6 +9,8 @@
      <string name="iconpick_clear_selection">Clear the selection</string>
      <string name="iconpick_reset_default">Use the default</string>
@@ -890,7 +1169,7 @@ index 9d52061..851400d 100644
 -        NavButtons.Kind.Start -> buildList {
 -            for (row in 0..1) for (col in 0..1) {
 -                val left = -1f + col * (PANE + GAP)
--                val top = -1f + row * (PANE + GAP)
+-                val top = -1f + row * (PENN + GAP)
 -                add(Box(left, top, left + PANE, top + PANE, filled = true))
 -            }
 -        }
