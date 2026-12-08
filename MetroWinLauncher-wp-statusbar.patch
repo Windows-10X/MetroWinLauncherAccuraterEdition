@@ -1,52 +1,21 @@
-diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index a1b2c3d..e4f5g6h 100644
---- a/app/src/main/AndroidManifest.xml
-+++ b/app/src/main/AndroidManifest.xml
-@@ -45,6 +45,13 @@
-                 <category android:name="android.intent.category.HOME" />
-                 <category android:name="android.intent.category.DEFAULT" />
-             </intent-filter>
-         </activity>
- 
-+        <!-- Hide the standalone launcher settings activity from the app drawer since it is now integrated into system settings -->
-+        <activity-alias
-+            android:name=".SettingsAlias"
-+            android:targetActivity=".MainActivity"
-+            android:exported="false"
-+            android:enabled="false" />
-+
-     </application>
 diff --git a/app/src/main/java/com/metrowin/launcher/LauncherApp.kt b/app/src/main/java/com/metrowin/launcher/LauncherApp.kt
-index 0986727..b41e210 100644
+index e5495e3..11dd5d4 100644
 --- a/app/src/main/java/com/metrowin/launcher/LauncherApp.kt
 +++ b/app/src/main/java/com/metrowin/launcher/LauncherApp.kt
-@@ -412,14 +412,6 @@ fun LauncherApp(vm: LauncherViewModel) {
-                 // App drawer list (Windows Phone style: clean alphabetical jump list without Android "At a Glance" or search header clutter)
-                 AllAppsScreen(
-                     apps = state.apps,
--                    showAtAGlance = true,
--                    showSearchHeader = true,
-+                    showAtAGlance = false,
-+                    showSearchHeader = false,
-                     onLaunch = vm::launch,
--                    onMicClick = { vm.launchVoiceSearch() }
-                 )
-             }
-         }
-@@ -1694,7 +1686,7 @@ fun LauncherApp(vm: LauncherViewModel) {
+@@ -1714,7 +1714,7 @@ fun LauncherApp(vm: LauncherViewModel) {
                          } else {
                              null
                          },
 -                        onChangeIcon = if (installedIconPacks.isNotEmpty() && state.item.launch is Launch.Activity && state.item.glyph == null && !state.item.pinOnly) {
-+                        onChangeIcon = if (state.item.launch is Launch.Activity && state.item.glyph == null && !state.item.pinOnly) {
++                        onChangeIcon = if (!state.item.pinOnly && (state.item.launch is Launch.Activity || state.item.glyph != null)) {
                              {
                                  menu = null
                                  naming.iconPickFor = listOf(state.item.id)
 diff --git a/app/src/main/java/com/metrowin/launcher/LauncherViewModel.kt b/app/src/main/java/com/metrowin/launcher/LauncherViewModel.kt
-index 2d990b2..e28bd74 100644
+index 7a9af3b..a655477 100644
 --- a/app/src/main/java/com/metrowin/launcher/LauncherViewModel.kt
 +++ b/app/src/main/java/com/metrowin/launcher/LauncherViewModel.kt
-@@ -1407,9 +1407,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
+@@ -1419,9 +1419,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                  (IconPicks.packsOf(picks) + packageName).filter { it.isNotEmpty() }.mapNotNull { name -> openPack(name)?.let { name to it } }.toMap()
              }
              icons.usePack(opened[packageName], picks, opened)
@@ -61,59 +30,117 @@ index 2d990b2..e28bd74 100644
      suspend fun iconPackNames(packageName: String): List<String> = withContext(Dispatchers.IO) { openPack(packageName)?.names.orEmpty() }
  
 diff --git a/app/src/main/java/com/metrowin/launcher/MainActivity.kt b/app/src/main/java/com/metrowin/launcher/MainActivity.kt
-index b2c3d4e..f6g7h8i 100644
+index a1cb10f..ba843bb 100644
 --- a/app/src/main/java/com/metrowin/launcher/MainActivity.kt
 +++ b/app/src/main/java/com/metrowin/launcher/MainActivity.kt
-@@ -112,6 +112,18 @@ class MainActivity : ComponentActivity() {
-         super.onCreate(savedInstanceState)
-         window.statusBarColor = android.graphics.Color.TRANSPARENT
-         window.navigationBarColor = android.graphics.Color.TRANSPARENT
-+        
-+        // Enforce immersive mode flags so the system bar stays hidden/immersive on resume
-+        window.decorView.systemUiVisibility = (
-+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-+            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-+            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-+            or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-+            or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
-+            or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-+        )
+@@ -17,6 +17,9 @@ import android.view.MotionEvent
+ import android.view.View
+ import android.view.ViewTreeObserver
+ import android.view.Window
++import androidx.core.view.WindowCompat
++import androidx.core.view.WindowInsetsCompat
++import androidx.core.view.WindowInsetsControllerCompat
+ import com.metrowin.launcher.data.PerfJournal
+ import androidx.activity.ComponentActivity
+ import androidx.activity.SystemBarStyle
+@@ -168,6 +171,27 @@ class MainActivity : ComponentActivity() {
+         touched()
+         com.metrowin.launcher.gestures.LockAccessibilityService.launcherFront(true)
+         timeNextFrame("start.resumeFrame", SystemClock.elapsedRealtime())
++        keepStatusBarHidden()
++        // Some phones bring the bar back as the transition from another app ends: once more a moment later.
++        window.decorView.postDelayed({ if (!isFinishing) keepStatusBarHidden() }, 350L)
++    }
 +
-         setContent {
-             MetroTheme {
-                 LauncherRoot()
-@@ -124,6 +136,18 @@ class MainActivity : ComponentActivity() {
-     override fun onResume() {
-         super.onResume()
-+        // Re-apply immersive flags when returning from external apps to fix the bug where the system bar reappears
-+        window.decorView.systemUiVisibility = (
-+            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-+            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-+            or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-+            or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-+            or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
-+            or android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-+        )
-         vm.refreshApps()
++    /**
++     * The status bar of Android stays out of the way (immersive) whenever the launcher has its own bar or is set to hide it. The hide made when
++     * the screen is first composed is lost as soon as another app shows the bar, so it is made again each time the launcher comes back to the
++     * front or gets the focus; a swipe from the top edge still brings the bar for a moment.
++     */
++    private fun keepStatusBarHidden() {
++        val shown = viewModel.settings.value
++        if (!(shown.hideStatusBar || shown.metroStatusBar)) return
++        val controller = WindowCompat.getInsetsController(window, window.decorView)
++        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
++        controller.hide(WindowInsetsCompat.Type.statusBars())
++    }
++
++    override fun onWindowFocusChanged(hasFocus: Boolean) {
++        super.onWindowFocusChanged(hasFocus)
++        if (hasFocus) keepStatusBarHidden()
      }
+ 
+     override fun onPause() {
 diff --git a/app/src/main/java/com/metrowin/launcher/NameDialogs.kt b/app/src/main/java/com/metrowin/launcher/NameDialogs.kt
-index 28ef9f7..5b88fa7 100644
+index 28ef9f7..79e53f8 100644
 --- a/app/src/main/java/com/metrowin/launcher/NameDialogs.kt
 +++ b/app/src/main/java/com/metrowin/launcher/NameDialogs.kt
-@@ -148,7 +148,7 @@ internal fun NameDialogState.Dialogs(
+@@ -148,7 +148,8 @@ internal fun NameDialogState.Dialogs(
          if (iconPickFor.isNotEmpty()) {
              IconPickDialog(
                  ids = iconPickFor, settings = settings, packs = iconPackList, names = vm::iconPackNames, preview = vm::iconPackPreview,
 -                onChange = vm::updateSettings, onClose = { iconPickFor = emptyList() },
 +                onChange = vm::updateSettings, onClose = { iconPickFor = emptyList() }, saveImage = vm::saveCustomIcon,
++                imageOnly = iconPickFor.all { id -> items.firstOrNull { it.id == id }?.glyph != null },
              )
          }
  
+diff --git a/app/src/main/java/com/metrowin/launcher/data/AppFilter.kt b/app/src/main/java/com/metrowin/launcher/data/AppFilter.kt
+index ca0e43e..e41ca01 100644
+--- a/app/src/main/java/com/metrowin/launcher/data/AppFilter.kt
++++ b/app/src/main/java/com/metrowin/launcher/data/AppFilter.kt
+@@ -16,8 +16,11 @@ object AppFilter {
+                 (settings.showPrivateApps || !item.isPrivate)
+         }
+ 
+-    /** Every app can be hidden but the launcher's own settings: hiding those would leave no way to bring the others back. */
+-    fun canHide(item: AppItem): Boolean = item.id != AppRepository.SETTINGS_ID && !item.pinOnly
++    /**
++     * Every app can be hidden, the launcher's own settings too: the settings of the phone have a page with the same categories (see
++     * `systemsettings.LauncherPage`), which stays reachable even without Shizuku while the launcher's settings are hidden.
++     */
++    fun canHide(item: AppItem): Boolean = !item.pinOnly
+ 
+     /** The hidden apps that exist, for the settings page that brings them back, in the order of [items]. */
+     fun hidden(items: List<AppItem>, settings: LauncherSettings): List<AppItem> =
 diff --git a/app/src/main/java/com/metrowin/launcher/data/IconLoader.kt b/app/src/main/java/com/metrowin/launcher/data/IconLoader.kt
-index baeac2d..8cc079a 100644
+index baeac2d..d590dca 100644
 --- a/app/src/main/java/com/metrowin/launcher/data/IconLoader.kt
 +++ b/app/src/main/java/com/metrowin/launcher/data/IconLoader.kt
-@@ -152,10 +152,12 @@ class IconLoader(context: Context) {
+@@ -46,6 +46,8 @@ class IconLoader(context: Context) {
+ 
+     /** The colour the icon of [item] is about, darkened to carry white text; null for a grey icon or one that is not loaded. */
+     suspend fun tileColor(item: AppItem): Int? {
++        // A picture of the user's can be transparent: its tile keeps the accent colour behind it.
++        if (IconPick.parse(picks[item.id])?.pack == IconPick.IMAGE) return null
+         tileColors[item.id]?.let { return it.takeIf { c -> c != 0 } }
+         val bitmap = load(item, COLOR_SAMPLE) ?: return null
+         val color = withContext(Dispatchers.Default) {
+@@ -88,6 +90,7 @@ class IconLoader(context: Context) {
+         pack = newPack
+         picks = picked
+         others = otherPacks
++        imageChecked.clear()
+         cache.evictAll()
+         tileColors.clear()
+         revision++
+@@ -145,6 +148,15 @@ class IconLoader(context: Context) {
+ 
+     /** Null for entries that have no icon of their own (stock apps drawn with a glyph). */
+     suspend fun load(item: AppItem, sizePx: Int): Bitmap? {
++        // A picture of the user's is the icon of any entry: an app, or a stock app that is drawn as a glyph otherwise.
++        val chosen = IconPick.parse(picks[item.id])
++        if (chosen?.pack == IconPick.IMAGE) {
++            val imageKey = key(item, sizePx)
++            cache.get(imageKey)?.let { return it }
++            val image = withContext(Dispatchers.IO) { chosen.drawable?.let { runCatching { customImage(it, sizePx) }.getOrNull() } }
++            if (image != null) cache.put(imageKey, image)
++            if (image != null || item.glyph != null) return image
++        }
+         val activity = item.launch as? Launch.Activity ?: return loadPackageIcon(item, sizePx)
+         val key = key(item, sizePx)
+         cache.get(key)?.let { return it }
+@@ -152,10 +164,12 @@ class IconLoader(context: Context) {
          val bitmap = withContext(Dispatchers.IO) {
              readDisk(file) ?: runCatching {
                  val pick = IconPick.parse(picks[item.id])
@@ -128,10 +155,22 @@ index baeac2d..8cc079a 100644
                  shown.also { if (item.isWork) drawWorkBadge(it) else if (item.isPrivate) drawPrivateBadge(it) }
              }.getOrNull()?.also { if (pack == null && !glass && picks[item.id] == null) writeDisk(file, it) }
          }
-@@ -163,6 +165,43 @@ class IconLoader(context: Context) {
+@@ -163,6 +177,55 @@ class IconLoader(context: Context) {
          return bitmap
      }
  
++    /** Names of custom pictures that were found (or not) in the folder, so a screen asking on each frame does not look at the disk each time. */
++    private val imageChecked = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
++
++    /** True when [id] has a picture of the user's as its icon and the file is there: what is drawn is the picture, not the glyph of the app. */
++    fun hasImage(id: String): Boolean {
++        if (revision < 0) return false // reads the state: what asks is drawn again when the icons change
++        val pick = IconPick.parse(picks[id]) ?: return false
++        if (pick.pack != IconPick.IMAGE) return false
++        val name = pick.drawable ?: return false
++        return imageChecked.getOrPut(name) { File(File(appContext.filesDir, CUSTOM_DIR), name).isFile }
++    }
++
 +    /** The picture [name] of the folder of custom icons as a square of [sizePx]; null if the file is not there. */
 +    private fun customImage(name: String, sizePx: Int): Bitmap? {
 +        val file = File(File(appContext.filesDir, CUSTOM_DIR), name).takeIf { it.isFile } ?: return null
@@ -172,7 +211,7 @@ index baeac2d..8cc079a 100644
      /** [name] of [pack] as a square of [sizePx] for the grid that picks an icon; null if the pack has no such drawable. */
      suspend fun packIcon(pack: IconPack, name: String, sizePx: Int): Bitmap? =
          withContext(Dispatchers.IO) { runCatching { pack.drawable(name)?.let { render(it, sizePx) } }.getOrNull() }
-@@ -241,6 +280,10 @@ class IconLoader(context: Context) {
+@@ -241,6 +304,10 @@ class IconLoader(context: Context) {
      private companion object {
          private const val COLOR_SAMPLE = 24
  
@@ -218,55 +257,50 @@ index 58926e0..37854f3 100644
          else -> opened[pick.pack] ?: default
      }
  
-diff --git a/app/src/main/java/com/metrowin/launcher/data/MiniApps.kt b/app/src/main/java/com/metrowin/launcher/data/MiniApps.kt
-new file mode 100644
-index 0000000..7c91a32
---- /dev/null
-+++ b/app/src/main/java/com/metrowin/launcher/data/MiniApps.kt
-@@ -0,0 +1,26 @@
-+package com.metrowin.launcher.data
-+
-+import com.metrowin.launcher.R
-+
-+/** Built-in Windows Phone mini-apps exposed in the app list and pin menu. */
-+enum class MiniApp(
-+    val id: String,
-+    val labelRes: Int,
-+    val glyph: String,
-+) {
-+    Cortana(
-+        id = "miniapp:cortana",
-+        labelRes = R.string.miniapp_cortana,
-+        glyph = "cortana_ring",
-+    );
-+
-+    companion object {
-+        fun all(): List<MiniApp> = entries
-+    }
-+}
-diff --git a/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt b/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
-index 8f9c37b..e4d6a8f 100644
---- a/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
-+++ b/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
-@@ -120,6 +120,18 @@ internal class NavBarOverlay(private val service: AccessibilityService) {
-     fun showVolumeSlider() {
-+        // Ensure volume adjustments route through the system stream and display the Windows Phone popup globally
-+        val audioManager = service.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-+        audioManager.adjustStreamVolume(
-+            android.media.AudioManager.STREAM_MUSIC,
-+            android.media.AudioManager.ADJUST_SAME,
-+            android.media.AudioManager.FLAG_SHOW_UI
-+        )
-         // Trigger the custom window overlay render
-         state = OverlayState.Volume
+diff --git a/app/src/main/java/com/metrowin/launcher/gestures/LockAccessibilityService.kt b/app/src/main/java/com/metrowin/launcher/gestures/LockAccessibilityService.kt
+index c9b199e..a91f168 100644
+--- a/app/src/main/java/com/metrowin/launcher/gestures/LockAccessibilityService.kt
++++ b/app/src/main/java/com/metrowin/launcher/gestures/LockAccessibilityService.kt
+@@ -38,6 +38,7 @@ class LockAccessibilityService : AccessibilityService() {
+     private val lockScreen by lazy { LockOverlay(this) }
+     private val statusBar by lazy { StatusBarOverlay(this) }
+     private val gameBars by lazy { GameBars(this, navBar, statusBar) }
++    private val volume by lazy { OverlayVolume(this) }
+ 
+     // A swipe on the fingerprint sensor (the side sensor of some phones): down opens the Action Center of the launcher, up what the user chose.
+     // While the service holds the gestures, Android does not do its own for them (a phone that still does has to turn its own off in its settings).
+@@ -129,6 +130,7 @@ class LockAccessibilityService : AccessibilityService() {
+         runCatching { contentResolver.unregisterContentObserver(navigationMode) }
+         gameBars.set(false)
+         navBar.hide()
++        volume.hide()
+         statusBar.hide()
+         if (instance === this) instance = null
+         safe = false
+@@ -213,6 +215,9 @@ class LockAccessibilityService : AccessibilityService() {
+         syncStatusBar()
      }
  
-+    /** Forces the Action Center notification shade overlay to render globally across any active app. */
-+    fun showActionCenterGlobally() {
-+        state = OverlayState.ActionCenter
-+    }
++    /** The volume keys while an app other than the launcher is in front: the panel of Windows Phone moves the volume (see [OverlayVolume]). */
++    override fun onKeyEvent(event: android.view.KeyEvent): Boolean = volume.onKey(event) || super.onKeyEvent(event)
 +
-@@ -846,6 +858,12 @@ internal class NavBarOverlay(private val service: AccessibilityService) {
+     override fun onInterrupt() = Unit
+ 
+     companion object {
+@@ -300,6 +305,8 @@ class LockAccessibilityService : AccessibilityService() {
+ 
+         fun launcherFront(front: Boolean) {
+             launcherInFront = front
++            // The launcher has its own volume panel: the one over the other apps goes.
++            if (front) instance?.volume?.hide()
+             instance?.navBar?.restyle()
+             instance?.statusBar?.launcher(front)
+         }
+diff --git a/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt b/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
+index 41f53e5..10b58b7 100644
+--- a/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
++++ b/app/src/main/java/com/metrowin/launcher/gestures/NavBarOverlay.kt
+@@ -853,6 +853,12 @@ internal class NavBarOverlay(private val service: AccessibilityService) {
                      p.points.forEachIndexed { i, (x, y) -> if (i == 0) path.moveTo(cx + x * s, cy + y * s) else path.lineTo(cx + x * s, cy + y * s) }
                      canvas.drawPath(path, line)
                  }
@@ -279,6 +313,147 @@ index 8f9c37b..e4d6a8f 100644
              }
          }
  
+diff --git a/app/src/main/java/com/metrowin/launcher/gestures/OverlayVolume.kt b/app/src/main/java/com/metrowin/launcher/gestures/OverlayVolume.kt
+new file mode 100644
+index 0000000..17ed1982
+--- /dev/null
++++ b/app/src/main/java/com/metrowin/launcher/gestures/OverlayVolume.kt
+@@ -0,0 +1,135 @@
++package com.metrowin.launcher.gestures
++
++import android.accessibilityservice.AccessibilityService
++import android.app.Application
++import android.app.KeyguardManager
++import android.graphics.PixelFormat
++import android.os.Handler
++import android.os.Looper
++import android.os.PowerManager
++import android.view.Gravity
++import android.view.KeyEvent
++import android.view.WindowManager
++import androidx.compose.runtime.CompositionLocalProvider
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.collectAsState
++import androidx.compose.runtime.getValue
++import androidx.compose.ui.platform.ComposeView
++import androidx.lifecycle.setViewTreeLifecycleOwner
++import androidx.savedstate.setViewTreeSavedStateRegistryOwner
++import com.metrowin.launcher.VolumeHudController
++import com.metrowin.launcher.data.IconLoader
++import com.metrowin.launcher.data.SettingsStore
++import com.metrowin.launcher.notifications.OverlayTheme
++import com.metrowin.launcher.notifications.OverlayWindowOwner
++import com.metrowin.launcher.notifications.overlayTopInset
++import com.metrowin.launcher.ui.actioncenter.VolumeHudPanel
++import com.metrowin.launcher.ui.components.LocalMetroStatusBar
++import com.metrowin.launcher.ui.theme.AccentScope
++
++/**
++ * The volume panel of Windows Phone over the other apps: the service sees the volume keys (it asked for them in its configuration) while an
++ * app other than the launcher is in front, moves what is sounding as the launcher does (see [VolumeHudController]) and draws the same panel in a
++ * window of its own, which goes by itself a moment after the last key. In the launcher the activity handles the keys; with the panel off in
++ * the settings, over the lock screen, or with the screen off, Android handles them as always.
++ */
++internal class OverlayVolume(private val service: AccessibilityService) {
++    private val app = service.applicationContext
++    private val handler = Handler(Looper.getMainLooper())
++    private val icons by lazy { IconLoader(app) }
++    private val controller by lazy { VolumeHudController(app as Application) { SettingsStore.of(app).load().volumePanel } }
++
++    private class Shown(val view: ComposeView, val owner: OverlayWindowOwner, val windows: WindowManager)
++
++    private var shown: Shown? = null
++
++    /** The key that was taken at its press: its release is taken too, so Android does not see half a press. */
++    private var taken = 0
++    private val hideLater = Runnable { hide() }
++
++    /** True when the key was taken: the panel moved the volume and Android must not. */
++    fun onKey(event: KeyEvent): Boolean {
++        val key = event.keyCode
++        if (key != KeyEvent.KEYCODE_VOLUME_UP && key != KeyEvent.KEYCODE_VOLUME_DOWN) return false
++        when (event.action) {
++            KeyEvent.ACTION_DOWN -> {
++                if (!eligible()) return false
++                if (!controller.onVolumeKey(raise = key == KeyEvent.KEYCODE_VOLUME_UP)) return false
++                taken = key
++                show()
++                // A second timer takes the window away if the panel never goes by itself: nothing stays on the screen.
++                handler.removeCallbacks(hideLater)
++                handler.postDelayed(hideLater, SAFETY_MS)
++                return true
++            }
++            KeyEvent.ACTION_UP -> if (taken == key) {
++                taken = 0
++                return true
++            }
++        }
++        return false
++    }
++
++    private fun eligible(): Boolean {
++        if (LockAccessibilityService.launcherInFront) return false
++        if (service.getSystemService(PowerManager::class.java)?.isInteractive != true) return false
++        return service.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != true
++    }
++
++    private fun show() {
++        if (shown != null) return
++        val owner = OverlayWindowOwner()
++        val windows = service.getSystemService(WindowManager::class.java)
++        // The window is given no insets: it is told how much the status bar and the camera hole take at the top.
++        val topInset = overlayTopInset(app, windows)
++        val look = SettingsStore.of(app).load()
++        val view = ComposeView(service).apply {
++            setViewTreeLifecycleOwner(owner)
++            setViewTreeSavedStateRegistryOwner(owner)
++            setContent {
++                OverlayTheme(look, icons) {
++                    val hud by controller.volumeHud.collectAsState()
++                    val current = hud
++                    // The panel went by itself: the window goes with it.
++                    LaunchedEffect(current == null) { if (current == null) handler.post(hideLater) }
++                    if (current != null) {
++                        CompositionLocalProvider(LocalMetroStatusBar provides topInset) {
++                            AccentScope(look.accentPanel) {
++                                VolumeHudPanel(
++                                    hud = current, onSet = controller::setVolume, onToggle = controller::toggleVolumeHud,
++                                    onDismiss = controller::dismissVolumeHud, onRinger = controller::toggleRinger,
++                                )
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        // Not focusable and not modal: the touches outside the panel go on to the app below it.
++        val params = WindowManager.LayoutParams(
++            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
++            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
++            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
++            PixelFormat.TRANSLUCENT,
++        ).apply { gravity = Gravity.TOP }
++        owner.resume()
++        if (runCatching { windows.addView(view, params) }.isFailure) {
++            owner.destroy()
++            return
++        }
++        shown = Shown(view, owner, windows)
++    }
++
++    fun hide() {
++        handler.removeCallbacks(hideLater)
++        val current = shown ?: return
++        shown = null
++        runCatching { current.windows.removeViewImmediate(current.view) }
++        current.owner.destroy()
++        controller.dismissVolumeHud()
++    }
++
++    private companion object {
++        const val SAFETY_MS = 20_000L
++    }
++}
 diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/LauncherPage.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/LauncherPage.kt
 new file mode 100644
 index 0000000..415d4b8
@@ -365,6 +540,19 @@ index 0000000..415d4b8
 +        )
 +    }
 +}
+diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/OtherPages.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/OtherPages.kt
+index 812e071..dc986d1 100644
+--- a/app/src/main/java/com/metrowin/launcher/systemsettings/OtherPages.kt
++++ b/app/src/main/java/com/metrowin/launcher/systemsettings/OtherPages.kt
+@@ -167,6 +167,8 @@ internal fun SoundsPage() {
+     if (wide) rows.chunked(2).forEach { pair ->
+         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) { pair.forEach { it(Modifier.weight(1f)) } }
+     } else rows.forEach { it(Modifier) }
++    // Ringtone, notification and alarm sounds from the folders of the phone's storage, in a popup of Windows Phone.
++    SoundPickers()
+ }
+ 
+ @Composable
 diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/SettingsLogic.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/SettingsLogic.kt
 index c0ba342..db1b493 100644
 --- a/app/src/main/java/com/metrowin/launcher/systemsettings/SettingsLogic.kt
@@ -386,113 +574,273 @@ index c0ba342..db1b493 100644
          else -> listOf(Page.Wifi, Page.Cellular, Page.Bluetooth, Page.DateTime, Page.Sounds)
      }
  
-diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/SoundsPage.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/SoundsPage.kt
-index 2e9401a..c815f7b 100644
---- a/app/src/main/java/com/metrowin/launcher/systemsettings/SoundsPage.kt
-+++ b/app/src/main/java/com/metrowin/launcher/systemsettings/SoundsPage.kt
-@@ -1,14 +1,34 @@
- package com.metrowin.launcher.systemsettings
- 
-+import android.media.MediaPlayer
+diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/SoundPicker.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/SoundPicker.kt
+new file mode 100644
+index 0000000..6e7fc6b
+--- /dev/null
++++ b/app/src/main/java/com/metrowin/launcher/systemsettings/SoundPicker.kt
+@@ -0,0 +1,246 @@
++package com.metrowin.launcher.systemsettings
++
++import android.Manifest
++import android.content.ContentUris
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.media.AudioAttributes
++import android.media.Ringtone
 +import android.media.RingtoneManager
 +import android.net.Uri
++import android.os.Build
 +import android.os.Environment
-+import androidx.compose.foundation.clickable
++import android.provider.MediaStore
++import android.provider.Settings
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.annotation.StringRes
 +import androidx.compose.foundation.layout.Arrangement
- import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Column
 +import androidx.compose.foundation.layout.Row
-+import androidx.compose.foundation.layout.Spacer
- import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.fillMaxWidth
 +import androidx.compose.foundation.layout.heightIn
 +import androidx.compose.foundation.layout.padding
 +import androidx.compose.foundation.lazy.LazyColumn
 +import androidx.compose.foundation.lazy.items
- import androidx.compose.runtime.Composable
++import androidx.compose.runtime.Composable
 +import androidx.compose.runtime.DisposableEffect
++import androidx.compose.runtime.LaunchedEffect
 +import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableIntStateOf
 +import androidx.compose.runtime.mutableStateOf
 +import androidx.compose.runtime.remember
 +import androidx.compose.runtime.setValue
- import androidx.compose.ui.Modifier
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
 +import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.font.FontWeight
 +import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import androidx.core.content.ContextCompat
++import com.metrowin.launcher.R
++import com.metrowin.launcher.ui.actioncenter.MetroToast
++import com.metrowin.launcher.ui.anim.metroPress
 +import com.metrowin.launcher.ui.components.DialogFrame
++import com.metrowin.launcher.ui.components.MetroButton
 +import com.metrowin.launcher.ui.components.MetroText
 +import com.metrowin.launcher.ui.components.MetroType
++import com.metrowin.launcher.ui.components.ButtonRole
++import com.metrowin.launcher.ui.pages.PageNote
++import com.metrowin.launcher.ui.theme.LocalAccent
 +import com.metrowin.launcher.ui.theme.LocalMetroColors
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
 +import java.io.File
- 
- /** Scans /storage/emulated/0/{Ringtones,Notifications,Alarms} for the Windows Phone sound picker popup. */
- internal fun scanStorageAudio(folderName: String): List<File> {
-@@ -18,6 +38,49 @@ internal fun scanStorageAudio(folderName: String): List<File> {
-     return dir.listFiles()?.filter { it.isFile && it.extension.lowercase() in setOf("mp3", "ogg", "wav", "m4a", "flac") }?.sortedBy { it.name.lowercase() }.orEmpty()
- }
- 
-+@Composable
-+internal fun MetroSoundPickerPopup(
-+    title: String,
-+    folderName: String,
-+    ringtoneType: Int,
-+    onDismiss: () -> Unit,
++
++/** The three sounds a phone has: what each is for, the Android type, the folder of the phone's storage the user's own files are in. */
++internal enum class SoundKind(
++    @param:StringRes val label: Int,
++    val type: Int,
++    /** `Environment.DIRECTORY_*`: Ringtones, Notifications, Alarms (in the storage the user sees, `/storage/emulated/0/<folder>`). */
++    val folder: String,
++    val usage: Int,
 +) {
-+    val context = LocalContext.current
-+    val colors = LocalMetroColors.current
-+    val files = remember(folderName) { scanStorageAudio(folderName) }
-+    var playingPath by remember { mutableStateOf<String?>(null) }
-+    val player = remember { MediaPlayer() }
++    Ringtone(R.string.ssx_snd_ringtone, RingtoneManager.TYPE_RINGTONE, Environment.DIRECTORY_RINGTONES, AudioAttributes.USAGE_NOTIFICATION_RINGTONE),
++    Notification(R.string.ssx_snd_notification, RingtoneManager.TYPE_NOTIFICATION, Environment.DIRECTORY_NOTIFICATIONS, AudioAttributes.USAGE_NOTIFICATION),
++    Alarm(R.string.ssx_snd_alarm, RingtoneManager.TYPE_ALARM, Environment.DIRECTORY_ALARMS, AudioAttributes.USAGE_ALARM),
++}
 +
-+    DisposableEffect(Unit) {
-+        onDispose {
-+            runCatching { player.stop(); player.release() }
-+        }
-+    }
++/** One sound that can be picked: its name and the address Android keeps it under. [own] is a file the user put in the folder (not one of the phone's). */
++internal data class SoundFile(val title: String, val uri: Uri, val own: Boolean)
 +
-+    DialogFrame(onCancel = onDismiss, title = title) {
-+        if (files.isEmpty()) {
-+            MetroText("No audio files found in /storage/emulated/0/$folderName", size = MetroType.Note, color = colors.subtle)
-+        } else {
-+            LazyColumn(
-+                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-+                verticalArrangement = Arrangement.spacedBy(8.dp),
-+            ) {
-+                items(files, key = { it.absolutePath }) { file ->
-+                    Row(
-+                        modifier = Modifier
-+                            .fillMaxWidth()
-+                            .clickable {
-+                                runCatching {
-+                                    player.reset()
-+                                    player.setDataSource(file.absolutePath)
-+                                    player.prepare()
-+                                    player.start()
-+                                    playingPath = file.absolutePath
-+                                }
-+                            }
-+                            .padding(vertical = 8.dp),
-+                    ) {
-+                        MetroText(
-+                            text = file.nameWithoutExtension,
-+                            size = MetroType.Body,
-+                            color = if (playingPath == file.absolutePath) colors.accent else colors.text,
-+                            modifier = Modifier.weight(1f),
-+                        )
-+                        MetroText(
-+                            text = "Set",
-+                            size = MetroType.Caption,
-+                            color = colors.accent,
-+                            modifier = Modifier.clickable {
-+                                runCatching {
-+                                    RingtoneManager.setActualDefaultRingtoneUri(context, ringtoneType, Uri.fromFile(file))
-+                                }
-+                                onDismiss()
-+                            }.padding(horizontal = 8.dp),
-+                        )
++/** Finding, naming and setting the sounds. Apart from the screen so the rules are in one place. */
++internal object SoundFiles {
++    /** The permission that lets an app list the audio files of the storage: the one of Android 13 and later, or the old one. */
++    val readPermission: String get() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
++
++    fun canRead(context: Context): Boolean =
++        ContextCompat.checkSelfPermission(context, readPermission) == PackageManager.PERMISSION_GRANTED ||
++            (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager())
++
++    /** The files of the user's folder first (from the index of the media of Android), then the sounds the phone has of this kind. */
++    fun list(context: Context, kind: SoundKind): List<SoundFile> {
++        val own = if (canRead(context)) ownFiles(context, kind) else emptyList()
++        val built = runCatching {
++            val manager = RingtoneManager(context).apply { setType(kind.type) }
++            manager.cursor.use { cursor ->
++                buildList {
++                    while (cursor.moveToNext()) {
++                        val position = cursor.position
++                        add(SoundFile(cursor.getString(RingtoneManager.TITLE_COLUMN_INDEX).orEmpty(), manager.getRingtoneUri(position), own = false))
 +                    }
 +                }
++            }
++        }.getOrDefault(emptyList())
++        return (own + built).distinctBy { it.uri }
++    }
++
++    private fun ownFiles(context: Context, kind: SoundKind): List<SoundFile> = runCatching {
++        // A file just copied into the folder may not be in the index yet: with the access to all files it is shown to the scanner first.
++        if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
++            val dir = File(Environment.getExternalStoragePublicDirectory(kind.folder).path)
++            val files = dir.listFiles { f -> f.isFile }?.map { it.path }.orEmpty().toTypedArray()
++            if (files.isNotEmpty()) android.media.MediaScannerConnection.scanFile(context, files, null, null)
++        }
++        val resolver = context.contentResolver
++        val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE)
++        val (selection, args) = if (Build.VERSION.SDK_INT >= 29) {
++            "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?" to arrayOf("${kind.folder}/%")
++        } else {
++            "${MediaStore.Audio.Media.DATA} LIKE ?" to arrayOf("%/${kind.folder}/%")
++        }
++        resolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection, selection, args, "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC")?.use { cursor ->
++            buildList {
++                while (cursor.moveToNext()) {
++                    add(SoundFile(cursor.getString(1).orEmpty(), ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0)), own = true))
++                }
++            }
++        }.orEmpty()
++    }.getOrDefault(emptyList())
++
++    /** The sound set now for [kind], or null when there is none. */
++    fun current(context: Context, kind: SoundKind): Uri? = runCatching { RingtoneManager.getActualDefaultRingtoneUri(context, kind.type) }.getOrNull()
++
++    /** The name of what is set now, or null for silence or when it cannot be told. */
++    fun currentTitle(context: Context, kind: SoundKind): String? = current(context, kind)?.let { uri ->
++        runCatching { RingtoneManager.getRingtone(context, uri)?.getTitle(context) }.getOrNull()?.takeIf { it.isNotBlank() }
++    }
++
++    /**
++     * Sets [uri] as the sound of [kind] for the whole phone. Android lets an app do it only when the user allowed it to change the system settings:
++     * without that the screen to allow it is opened, and this says false.
++     */
++    fun apply(context: Context, kind: SoundKind, uri: Uri): Boolean {
++        if (!Settings.System.canWrite(context)) {
++            runCatching {
++                context.startActivity(
++                    Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
++                )
++            }
++            MetroToast.show(context, R.string.ssx_snd_write)
++            return false
++        }
++        return runCatching { RingtoneManager.setActualDefaultRingtoneUri(context, kind.type, uri) }.isSuccess
++    }
++}
++
++/** The rows of the Sounds page that open the pickers: what each sound is now, and a touch to change it. */
++@Composable
++internal fun SoundPickers() {
++    val context = LocalContext.current
++    var open by remember { mutableStateOf<SoundKind?>(null) }
++    var refresh by remember { mutableIntStateOf(0) }
++    val colors = LocalMetroColors.current
++    MetroText(stringResource(R.string.ssx_snd_heading), size = 22.sp, modifier = Modifier.padding(top = 6.dp))
++    SoundKind.entries.forEach { kind ->
++        val title by produceTitle(context, kind, refresh)
++        Column(
++            Modifier.fillMaxWidth().testTag("ss:sound:${kind.name}").metroPress(onClick = { open = kind }).padding(vertical = 6.dp),
++        ) {
++            MetroText(stringResource(kind.label), size = 20.sp)
++            MetroText(title ?: stringResource(R.string.ssx_snd_none), size = MetroType.Note, weight = FontWeight.Normal, color = colors.subtle, maxLines = 1)
++        }
++    }
++    PageNote(stringResource(R.string.ssx_snd_folders))
++    open?.let { kind ->
++        PageDialog { SoundPickerDialog(kind, onClose = { open = null }, onSet = { refresh++ }) }
++    }
++}
++
++@Composable
++private fun produceTitle(context: Context, kind: SoundKind, refresh: Int) =
++    androidx.compose.runtime.produceState<String?>(null, kind, refresh) { value = withContext(Dispatchers.IO) { SoundFiles.currentTitle(context, kind) } }
++
++/**
++ * The popup of Windows Phone that picks a sound: a list of names, the one chosen in the accent colour, a touch plays it, and "ok" sets it for the
++ * whole phone. The sounds are the ones in the folder of the phone's storage for this kind (Ringtones, Notifications, Alarms) and then the phone's own.
++ */
++@Composable
++private fun SoundPickerDialog(kind: SoundKind, onClose: () -> Unit, onSet: () -> Unit) {
++    val context = LocalContext.current
++    val colors = LocalMetroColors.current
++    var sounds by remember { mutableStateOf<List<SoundFile>?>(null) }
++    var chosen by remember { mutableStateOf<Uri?>(null) }
++    var attempt by remember { mutableIntStateOf(0) }
++    var allowed by remember { mutableStateOf(SoundFiles.canRead(context)) }
++    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> allowed = granted; attempt++ }
++    LaunchedEffect(kind, attempt) {
++        sounds = withContext(Dispatchers.IO) { SoundFiles.list(context, kind) }
++        if (chosen == null) chosen = withContext(Dispatchers.IO) { SoundFiles.current(context, kind) }
++    }
++    // The sound that plays as a name is touched stops with the next one and with the popup.
++    var playing by remember { mutableStateOf<Ringtone?>(null) }
++    DisposableEffect(Unit) { onDispose { playing?.stop() } }
++    fun play(uri: Uri) {
++        playing?.stop()
++        playing = runCatching {
++            RingtoneManager.getRingtone(context, uri)?.also { ringtone ->
++                if (Build.VERSION.SDK_INT >= 28) ringtone.audioAttributes = AudioAttributes.Builder().setUsage(kind.usage).build()
++                ringtone.play()
++            }
++        }.getOrNull()
++    }
++    DialogFrame(onCancel = onClose, title = stringResource(kind.label).lowercase()) {
++        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
++            val list = sounds
++            when {
++                list == null -> MetroText(stringResource(R.string.iconpick_loading), size = MetroType.Body, color = colors.subtle)
++                else -> {
++                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).testTag("ss:sound:list")) {
++                        items(list, key = { it.uri.toString() }) { sound ->
++                            val selected = sound.uri == chosen
++                            MetroText(
++                                sound.title, size = 20.sp, maxLines = 1,
++                                color = if (selected) LocalAccent.current else colors.foreground,
++                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).metroPress(onClick = { chosen = sound.uri; play(sound.uri) }).padding(vertical = 10.dp),
++                            )
++                        }
++                    }
++                    if (list.none { it.own }) {
++                        PageNote(stringResource(R.string.ssx_snd_folders))
++                        if (!allowed) MetroButton(stringResource(R.string.ssx_snd_allow), Modifier.fillMaxWidth().testTag("ss:sound:allow")) { ask.launch(SoundFiles.readPermission) }
++                    }
++                }
++            }
++            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
++                MetroButton(stringResource(R.string.ssx_snd_ok), Modifier.weight(1f).testTag("ss:sound:ok"), role = ButtonRole.Primary) {
++                    val uri = chosen
++                    if (uri != null) {
++                        if (SoundFiles.apply(context, kind, uri)) {
++                            onSet()
++                            onClose()
++                        } else if (Settings.System.canWrite(context)) {
++                            MetroToast.show(context, R.string.ssx_snd_failed)
++                        }
++                    } else {
++                        onClose()
++                    }
++                }
++                MetroButton(stringResource(R.string.ssx_snd_cancel), Modifier.weight(1f).testTag("ss:sound:cancel"), onClick = onClose)
 +            }
 +        }
 +    }
 +}
+diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsActivity.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsActivity.kt
+index ea6d00f..161f84d 100644
+--- a/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsActivity.kt
++++ b/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsActivity.kt
+@@ -66,7 +66,9 @@ class SystemSettingsActivity : MiniActivity() {
+                 ready = true
+                 return@LaunchedEffect
+             }
+-            if (SettingsPrefs.on(context, Option.Reduced)) {
++            // With the launcher's own settings hidden this is the way to them (its last page): it must not hand over to Android even without Shizuku.
++            val launcherHidden = com.metrowin.launcher.data.AppRepository.SETTINGS_ID in com.metrowin.launcher.data.SettingsStore.of(context).load().hiddenApps
++            if (launcherHidden || SettingsPrefs.on(context, Option.Reduced)) {
+                 ready = false
+                 return@LaunchedEffect
+             }
 diff --git a/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsScreen.kt b/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsScreen.kt
 index 357df40..295cc47 100644
 --- a/app/src/main/java/com/metrowin/launcher/systemsettings/SystemSettingsScreen.kt
@@ -523,6 +871,36 @@ index 357df40..295cc47 100644
                          null -> Unit
                      }
                      Spacer(Modifier.height(16.dp))
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/components/AppArt.kt b/app/src/main/java/com/metrowin/launcher/ui/components/AppArt.kt
+index f1dc3ac..97d5d27 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/components/AppArt.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/components/AppArt.kt
+@@ -67,18 +67,22 @@ fun AppIcon(item: AppItem, size: Dp, modifier: Modifier = Modifier) {
+ @Composable
+ fun AppArt(item: AppItem, size: Dp, modifier: Modifier = Modifier) {
+     val glyph = item.glyph
+-    if (glyph != null) GlyphIcon(glyph, size, modifier) else AppIcon(item, size, modifier)
++    // The picture the user gave to a stock app takes the place of its glyph.
++    val custom = LocalIconLoader.current?.hasImage(item.id) == true
++    if (glyph != null && !custom) GlyphIcon(glyph, size, modifier) else AppIcon(item, size, modifier)
+ }
+ 
+ /** The square next to an app's name in the app list: glyph on the accent colour, or the plain icon. */
+ @Composable
+ fun AppSquare(item: AppItem, size: Dp, modifier: Modifier = Modifier) {
+     val glyph = item.glyph
++    // A picture of the user's sits on the accent colour, which a transparent one lets through.
++    val custom = LocalIconLoader.current?.hasImage(item.id) == true
+     Box(
+-        modifier.size(size).then(if (glyph != null) Modifier.litFill(true) else (LocalIconShape.current?.let { Modifier.clip(it) } ?: Modifier.squareClip()).background(LocalMetroColors.current.surface)),
++        modifier.size(size).then(if (glyph != null || custom) Modifier.litFill(true) else (LocalIconShape.current?.let { Modifier.clip(it) } ?: Modifier.squareClip()).background(LocalMetroColors.current.surface)),
+         contentAlignment = Alignment.Center,
+     ) {
+-        if (glyph != null) GlyphIcon(glyph, size * GLYPH_IN_SQUARE, color = onAccent()) else AppIcon(item, size)
++        if (glyph != null && !custom) GlyphIcon(glyph, size * GLYPH_IN_SQUARE, color = onAccent()) else AppIcon(item, size)
+     }
+ }
+ 
 diff --git a/app/src/main/java/com/metrowin/launcher/ui/components/ChargeAnimation.kt b/app/src/main/java/com/metrowin/launcher/ui/components/ChargeAnimation.kt
 index 667b882..ba5ad0a 100644
 --- a/app/src/main/java/com/metrowin/launcher/ui/components/ChargeAnimation.kt
@@ -561,7 +939,7 @@ index 667b882..ba5ad0a 100644
   * The banner of a cable just plugged in: a flat panel that slides in from the top with the bolt, the percentage and what the phone
   * is doing, a bar that fills to the charge, then goes by itself. [topInset] as in `ToastBanner`. With reduced motion it only fades.
 diff --git a/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt b/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
-index 85ae416..c183d84 100644
+index 85ae416..b665aae 100644
 --- a/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
 +++ b/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
 @@ -68,6 +68,8 @@ import androidx.compose.ui.graphics.Color
@@ -682,7 +1060,7 @@ index 85ae416..c183d84 100644
  /** How many of the five lines of the other SIM are lit for [level] (0 to 4): none, one, three, four, five. */
  internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
  
-@@ -351,27 +362,25 @@ internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
+@@ -351,27 +362,29 @@ internal fun litLines(level: Int) = (level.coerceIn(0, 4) * 5 + 2) / 4
  @Composable
  private fun SecondSimLines(level: Int, color: Color) {
      val lit = litLines(level)
@@ -695,40 +1073,46 @@ index 85ae416..c183d84 100644
  
 -/** The Wi-Fi: a fan of four solid sectors one inside the other, as many of them lit as the signal has bars (0 to 4, as the bar of Android counts them). */
 +/**
-+ * Authentic Windows Phone Wi-Fi fan: clean cascading arcs growing from bottom-left to top-right.
++ * The Wi-Fi as the Microsoft WiFi logo: a dot at the lower right and three round-ended arcs around it going up and to the left, as many of them lit
++ * as the signal has bars (0 to 4: the dot first, then the arcs from the inside out).
 + */
  @Composable
  private fun WifiFan(level: Int, color: Color) {
-     Canvas(Modifier.size(width = 15.dp, height = 12.dp)) {
+-    Canvas(Modifier.size(width = 15.dp, height = 12.dp)) {
 -        val base = Offset(size.width / 2, size.height)
-+        val base = Offset(0f, size.height)
-         val pitch = size.height / 4f
+-        val pitch = size.height / 4f
 -        val thick = pitch - 1.dp.toPx()
-+        val thick = 1.5.dp.toPx()
-         for (sector in 1..4) {
-             val c = if (sector <= level) color else color.copy(alpha = 0.3f)
+-        for (sector in 1..4) {
+-            val c = if (sector <= level) color else color.copy(alpha = 0.3f)
 -            if (sector == 1) {
 -                drawArc(c, 225f, 90f, true, Offset(base.x - pitch, base.y - pitch), Size(pitch * 2, pitch * 2))
 -            } else {
 -                val r = sector * pitch - thick / 2
 -                drawArc(c, 225f, 90f, false, Offset(base.x - r, base.y - r), Size(r * 2, r * 2), style = Stroke(thick, cap = StrokeCap.Butt))
 -            }
-+            val r = sector * pitch - thick / 2
++    Canvas(Modifier.size(width = 14.dp, height = 14.dp)) {
++        val stroke = 1.5.dp.toPx()
++        val centre = Offset(size.width - 1.5.dp.toPx(), size.height - 1.5.dp.toPx())
++        fun tone(lit: Boolean) = if (lit) color else color.copy(alpha = 0.3f)
++        drawCircle(tone(level >= 1), radius = 1.5.dp.toPx(), center = centre)
++        for ((i, radius) in listOf(4.2.dp, 7.dp, 9.8.dp).withIndex()) {
++            val r = radius.toPx()
 +            drawArc(
-+                c, 270f, 90f, false,
-+                Offset(base.x - r, base.y - r), Size(r * 2, r * 2),
-+                style = Stroke(thick, cap = StrokeCap.Butt),
++                tone(level >= i + 2), 180f, 90f, false, Offset(centre.x - r, centre.y - r), Size(r * 2, r * 2),
++                style = Stroke(stroke, cap = StrokeCap.Round),
 +            )
          }
      }
  }
-@@ -443,38 +452,55 @@ internal fun Bolt(color: Color, modifier: Modifier = Modifier.size(width = 7.dp,
+@@ -443,38 +456,73 @@ internal fun Bolt(color: Color, modifier: Modifier = Modifier.size(width = 7.dp,
      }
  }
  
 -/** The battery lying down with its nub; filled to the charge, red when it is low. */
 +/**
-+ * Classic Windows Phone battery layout with a slightly shorter, rounded charging plug and a cord anchored directly to the battery outline.
++ * The battery lying down: a thin outline, a gap, and one solid bar inside that is as long as the charge (red when it is low). Charging, the bar
++ * grows from the charge to full and starts again, with no fade ([sweep] is the lap of [rememberChargeLoop]), and a plug stands in the middle of
++ * the battery, taller than it, with a gap of the same size as the one inside the outline cut round its shape.
 + */
  @Composable
  internal fun BatteryCell(
@@ -742,7 +1126,7 @@ index 85ae416..c183d84 100644
  ) {
      Canvas(modifier) {
 -        val stroke = 1.2.dp.toPx()
-+        val unit = size.height / 12f
++        val unit = size.height / 12f // 1 dp at the usual size: the plug grows with the battery
 +        val stroke = 1.dp.toPx()
          val nub = 2.dp.toPx()
          val body = size.width - nub
@@ -754,11 +1138,12 @@ index 85ae416..c183d84 100644
 -        val gap = 0.8.dp.toPx()
 -        val width = (inner - gap * (segments - 1)) / segments
 -        val lit = if (battery.percent <= 0) 0 else ((battery.percent * segments + 50) / 100).coerceIn(1, segments)
-+        val pad = stroke + 1.dp.toPx()
++        val pad = stroke + 1.dp.toPx() // the outline and the gap inside it
 +        val inner = body - pad * 2
 +        val barHeight = size.height - pad * 2
-         val charging = battery.state == BatteryState.Charging
++        val charging = battery.state == BatteryState.Charging
 +        val charge = battery.percent.coerceIn(0, 100) / 100f
++        // Charging: the bar runs from the charge to full, then starts again.
 +        val shown = if (charging) charge + (1f - charge) * sweep() else charge
          val low = battery.percent <= 15 && battery.state == BatteryState.Discharging
 -        val s = sweep()
@@ -769,37 +1154,48 @@ index 85ae416..c183d84 100644
 -                i < lit -> if (low) Danger else color
 -                s > 0f && i - lit < reach -> color.copy(alpha = 0.55f * (1f - s * s))
 -                else -> continue
--            }
--            drawRect(shade, topLeft = Offset(stroke * 2 + i * (width + gap), stroke * 2), size = Size(width, size.height - stroke * 4))
 +        val fill = if (low) Danger else color
-+
 +        fun drawBattery() {
++            // The outline is drawn inside the box: a stroke is centred on its edge, so the rectangle is pulled in by half of it.
 +            drawRect(color, topLeft = Offset(stroke / 2, stroke / 2), size = Size(body - stroke, size.height - stroke), style = Stroke(stroke))
 +            drawRect(color, topLeft = Offset(body, size.height * 0.3f), size = Size(nub, size.height * 0.4f))
 +            if (shown > 0f) drawRect(fill, Offset(pad, pad), Size(inner * shown, barHeight))
 +        }
-+
 +        if (!charging) {
 +            drawBattery()
 +        } else {
-+            val top = -1.5f * unit
-+            val width = 6.5f * unit
++            // The plug, from the top: two prongs that stick out above the battery, a body with a rounded bottom, and a cord that starts inside the
++            // outline and ends at its bottom edge.
++            val over = 2.5f * unit
++            val top = -over
++            val width = 7f * unit
 +            val left = pad + inner / 2 - width / 2
-+            val prong = 1.4f * unit
-+
-+            val parts = listOf(
-+                // Left prong
-+                androidx.compose.ui.geometry.Rect(left + 1f * unit, top, left + 1f * unit + prong, top + 3.5f * unit),
-+                // Right prong
-+                androidx.compose.ui.geometry.Rect(left + width - 1f * unit - prong, top, left + width - 1f * unit, top + 3.5f * unit),
-+                // Main plug block (shorter height, rounded bottom)
-+                androidx.compose.ui.geometry.Rect(left, top + 3.5f * unit, left + width, size.height - 1f * unit),
-+                // Cord starting right at the bottom edge of the battery outline
-+                androidx.compose.ui.geometry.Rect(left + width / 2 - prong / 2, size.height - 1f * unit, left + width / 2 + prong / 2, size.height + 1f * unit),
++            val prong = 1.6f * unit
++            val bodyTop = top + 4f * unit
++            val bodyBottom = top + 9.5f * unit
++            val corner = 1.8f * unit
++            val prongs = listOf(
++                androidx.compose.ui.geometry.Rect(left + 1.2f * unit, top, left + 1.2f * unit + prong, bodyTop + 0.5f * unit),
++                androidx.compose.ui.geometry.Rect(left + width - 1.2f * unit - prong, top, left + width - 1.2f * unit, bodyTop + 0.5f * unit),
 +            )
-+            val cutPath = Path().apply { parts.forEach { addRoundRect(androidx.compose.ui.geometry.RoundRect(it, cornerRadius = CornerRadius(1f, 1f))) } }
-+            clipPath(cutPath, ClipOp.Difference) { drawBattery() }
-+            parts.forEach { drawRect(color, it.topLeft, it.size) }
++            val cord = androidx.compose.ui.geometry.Rect(left + width / 2 - prong / 2, bodyBottom - 0.5f * unit, left + width / 2 + prong / 2, size.height)
++            // The body: square at the top, round at the bottom; [grow] makes it bigger all round for the gap.
++            fun plugBody(grow: Float) = Path().apply {
++                addRoundRect(
++                    androidx.compose.ui.geometry.RoundRect(
++                        left - grow, bodyTop - grow, left + width + grow, bodyBottom + grow,
++                        topLeftCornerRadius = CornerRadius.Zero, topRightCornerRadius = CornerRadius.Zero,
++                        bottomRightCornerRadius = CornerRadius(corner + grow), bottomLeftCornerRadius = CornerRadius(corner + grow),
++                    ),
++                )
+             }
+-            drawRect(shade, topLeft = Offset(stroke * 2 + i * (width + gap), stroke * 2), size = Size(width, size.height - stroke * 4))
++            val gap = 1.dp.toPx()
++            val cut = plugBody(gap).apply { (prongs + cord).forEach { addRect(it.inflate(gap)) } }
++            // The battery is drawn everywhere but in the gap round the plug, then the plug itself.
++            clipPath(cut, ClipOp.Difference) { drawBattery() }
++            drawPath(plugBody(0f), color)
++            (prongs + cord).forEach { drawRect(color, it.topLeft, it.size) }
          }
      }
  }
@@ -837,7 +1233,7 @@ index 567326d..c583d72 100644
              Spacer(Modifier.width(8.dp))
              MetroText("${battery.percent}%", size = 18.sp, color = Color.White)
 diff --git a/app/src/main/java/com/metrowin/launcher/ui/settings/IconPickDialog.kt b/app/src/main/java/com/metrowin/launcher/ui/settings/IconPickDialog.kt
-index 3024f6d..26fb1d0 100644
+index 3024f6d..a2da0e4 100644
 --- a/app/src/main/java/com/metrowin/launcher/ui/settings/IconPickDialog.kt
 +++ b/app/src/main/java/com/metrowin/launcher/ui/settings/IconPickDialog.kt
 @@ -1,6 +1,13 @@
@@ -854,12 +1250,14 @@ index 3024f6d..26fb1d0 100644
  import androidx.compose.foundation.background
  import androidx.compose.foundation.border
  import androidx.compose.foundation.layout.Arrangement
-@@ -62,17 +69,29 @@ fun IconPickDialog(
+@@ -62,20 +69,36 @@ fun IconPickDialog(
      preview: suspend (String, String, Int) -> ImageBitmap?,
      onChange: ((LauncherSettings) -> LauncherSettings) -> Unit,
      onClose: () -> Unit,
 +    /** Keeps a picture of the user's as an icon: the name of the file kept, or null when it could not be read. */
 +    saveImage: suspend (Uri) -> String? = { null },
++    /** The apps are stock apps drawn as glyphs: no icon pack can dress them, only the default or a picture. */
++    imageOnly: Boolean = false,
  ) {
      var pack by remember { mutableStateOf<IconPackInfo?>(null) }
      fun choose(pick: IconPick?) {
@@ -880,10 +1278,18 @@ index 3024f6d..26fb1d0 100644
          if (chosen == null) {
              Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
                  PickRow(stringResource(R.string.iconpick_reset_default), "iconpick:default") { choose(null) }
+-                PickRow(stringResource(R.string.iconpick_own), "iconpick:own") { choose(IconPick("")) }
+-                packs.forEachIndexed { index, info ->
+-                    PickRow(info.label, "iconpick:pack:$index") { if (ids.size == 1) pack = info else choose(IconPick(info.packageName)) }
 +                PickRow(stringResource(R.string.iconpick_image), "iconpick:image") { imagePicker.launch("image/*") }
-                 PickRow(stringResource(R.string.iconpick_own), "iconpick:own") { choose(IconPick("")) }
-                 packs.forEachIndexed { index, info ->
-                     PickRow(info.label, "iconpick:pack:$index") { if (ids.size == 1) pack = info else choose(IconPick(info.packageName)) }
++                if (!imageOnly) {
++                    PickRow(stringResource(R.string.iconpick_own), "iconpick:own") { choose(IconPick("")) }
++                    packs.forEachIndexed { index, info ->
++                        PickRow(info.label, "iconpick:pack:$index") { if (ids.size == 1) pack = info else choose(IconPick(info.packageName)) }
++                    }
+                 }
+             }
+         } else {
 diff --git a/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPage.kt b/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPage.kt
 index daafb28..7800729 100644
 --- a/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPage.kt
@@ -899,10 +1305,20 @@ index daafb28..7800729 100644
          text = stringResource(R.string.icons_pack_find),
          onClick = {
 diff --git a/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPerApp.kt b/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPerApp.kt
-index 9084f5f..8136b23 100644
+index 9084f5f..b291283 100644
 --- a/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPerApp.kt
 +++ b/app/src/main/java/com/metrowin/launcher/ui/settings/IconsPerApp.kt
-@@ -71,6 +71,7 @@ fun ColumnScope.IconsPerApp(env: SettingsEnv) {
+@@ -45,7 +45,8 @@ fun ColumnScope.IconsPerApp(env: SettingsEnv) {
+     var picked by remember { mutableStateOf(emptySet<String>()) }
+     val picks = env.settings.iconPicks
+     val shown = remember(env.apps, picks, query) {
+-        val real = env.apps.filter { it.launch is Launch.Activity && it.glyph == null && !it.pinOnly }.distinctBy { it.id }
++        // The stock apps (drawn as glyphs) too: they can take a picture of the user's.
++        val real = env.apps.filter { (it.launch is Launch.Activity && it.glyph == null || it.glyph != null) && !it.pinOnly }.distinctBy { it.id }
+         val found = if (query.isBlank()) real.sortedByDescending { it.id in picks } else AppSearch.filter(real, query)
+         found.take(SHOWN)
+     }
+@@ -71,6 +72,7 @@ fun ColumnScope.IconsPerApp(env: SettingsEnv) {
  private fun describe(value: String?, env: SettingsEnv): String? {
      val pick = IconPick.parse(value) ?: return null
      if (pick.pack.isEmpty()) return stringResource(R.string.iconpick_own)
@@ -921,78 +1337,50 @@ index e14f8b8..dfbee97 100644
 +        is NavGlyphs.Poly -> drawPath(Path().apply { p.points.forEachIndexed { i, (x, y) -> if (i == 0) moveTo(center.x + x * s, center.y + y * s) else lineTo(center.x + x * s, center.y + y * s) }; close() }, color, style = Fill)
      }
  }
-diff --git a/app/src/main/java/com/metrowin/launcher/ui/settings/SettingsCategories.kt b/app/src/main/java/com/metrowin/launcher/ui/settings/SettingsCategories.kt
-index 55c82e1..91f4b03 100644
---- a/app/src/main/java/com/metrowin/launcher/ui/settings/SettingsCategories.kt
-+++ b/app/src/main/java/com/metrowin/launcher/ui/settings/SettingsCategories.kt
-@@ -12,13 +12,18 @@ enum class SettingsCategory(
-     val glyph: String,
-     val pages: List<SettingsPage>,
- ) {
--    LookAndThemes(R.string.cat_look, R.string.cat_look_desc, "palette", listOf(SettingsPage.Look)),
--    StartAndTiles(R.string.cat_start, R.string.cat_start_desc, "grid", listOf(SettingsPage.Start)),
-+    // Consolidated Personalization entry combining Look & Themes with Start & Tiles
-+    Personalization(
-+        R.string.cat_personalization,
-+        R.string.cat_personalization_desc,
-+        "palette",
-+        listOf(SettingsPage.Look, SettingsPage.Start),
-+    ),
-     StatusBar(R.string.cat_statusbar, R.string.cat_statusbar_desc, "signal", listOf(SettingsPage.StatusBar)),
-     NavigationBar(R.string.cat_navbar, R.string.cat_navbar_desc, "nav", listOf(SettingsPage.NavBar)),
-     Icons(R.string.cat_icons, R.string.cat_icons_desc, "apps", listOf(SettingsPage.Icons)),
- }
-diff --git a/app/src/main/java/com/metrowin/launcher/ui/tiles/StartGrid.kt b/app/src/main/java/com/metrowin/launcher/ui/tiles/StartGrid.kt
-index 3a112c4..8d4910e 100644
---- a/app/src/main/java/com/metrowin/launcher/ui/tiles/StartGrid.kt
-+++ b/app/src/main/java/com/metrowin/launcher/ui/tiles/StartGrid.kt
-@@ -28,7 +28,8 @@ import java.util.Locale
- object StartGridMetrics {
--    val TileGap = 6.dp
-+    // Wider Windows Phone 8.1 / 10 tile gutter spacing
-+    val TileGap = 10.dp
- }
- 
+diff --git a/app/src/main/java/com/metrowin/launcher/ui/start/TileFaces.kt b/app/src/main/java/com/metrowin/launcher/ui/start/TileFaces.kt
+index a8c8fbc..6c76a41 100644
+--- a/app/src/main/java/com/metrowin/launcher/ui/start/TileFaces.kt
++++ b/app/src/main/java/com/metrowin/launcher/ui/start/TileFaces.kt
+@@ -525,7 +525,9 @@ internal val FACE_MARGIN = 6.dp
  @Composable
-@@ -142,10 +143,19 @@ fun CalendarLiveTile(
-             MetroText(title, size = MetroType.Caption, color = onAccent())
-         }
-         Row(
--            modifier = Modifier.align(Alignment.BottomStart),
--            verticalAlignment = Alignment.Bottom
-+            modifier = Modifier.align(Alignment.BottomEnd),
-+            verticalAlignment = Alignment.Bottom,
-         ) {
--            MetroText(dayNumber, size = 38.sp, color = onAccent())
--            Spacer(Modifier.width(6.dp))
--            MetroText(dayNameFull, size = MetroType.Body, color = onAccent())
-+            val shortDay = dayNameFull.take(3).replaceFirstChar {
-+                if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
-+            }
-+            MetroText(
-+                text = shortDay,
-+                size = MetroType.Body,
-+                color = onAccent(),
-+                modifier = Modifier.padding(bottom = 6.dp, end = 6.dp),
-+            )
-+            MetroText(
-+                text = dayNumber,
-+                size = 42.sp,
-+                lineHeight = 42.sp,
-+                color = onAccent(),
-+            )
-         }
+ internal fun StaticFace(item: AppItem, size: TileSize, width: Dp, height: Dp, label: Boolean = true) {
+     // As on Windows Phone, the picture of an app can be the tile: its icon fills the tile (a wide tile has it in the middle), with the name over it.
+-    if (LocalTileFeatures.current.largeIcons && item.glyph == null) {
++    // A stock app with a picture of the user's is drawn like the apps that have an icon.
++    val plainIcon = item.glyph == null || com.metrowin.launcher.ui.components.LocalIconLoader.current?.hasImage(item.id) == true
++    if (LocalTileFeatures.current.largeIcons && plainIcon) {
+         Box(Modifier.fillMaxSize().clipToBounds()) {
+             // On the colour of the icon (the tile takes it), big, with room around it; the name stays small in the corner.
+             AppIcon(item, minOf(width, height) * if (size == TileSize.Small) 0.82f else 0.7f, Modifier.align(Alignment.Center))
+@@ -535,7 +537,7 @@ internal fun StaticFace(item: AppItem, size: TileSize, width: Dp, height: Dp, la
      }
- }
+     Box(Modifier.fillMaxSize()) {
+         // A glyph is 30% of the tile (a wide one has the size of a medium one); the icon of another app keeps its larger share.
+-        val art = minOf(width, height) * if (size == TileSize.Small) 0.5f else if (item.glyph != null) 0.3f else 0.42f
++        val art = minOf(width, height) * if (size == TileSize.Small) 0.5f else if (!plainIcon) 0.3f else 0.42f
+         AppArt(item, art, Modifier.align(Alignment.Center))
+         if (label && size != TileSize.Small) TileLabel(item.label, Modifier.align(Alignment.BottomStart))
+     }
 diff --git a/app/src/main/res/values-de/strings.xml b/app/src/main/res/values-de/strings.xml
-index 779359a..11da69e 100644
+index 779359a..176733e 100644
 --- a/app/src/main/res/values-de/strings.xml
 +++ b/app/src/main/res/values-de/strings.xml
-@@ -2683,6 +2683,7 @@ im Vordergrund %3$s · im Hintergrund %4$s
+@@ -2683,6 +2683,18 @@ im Vordergrund %3$s · im Hintergrund %4$s
      <string name="ss_datetime">datum und uhrzeit</string>
      <string name="ss_sounds">töne</string>
      <string name="ss_android">Android-Einstellungen</string>
 +    <string name="ss_launcher">launcher</string>
++    <string name="ssx_snd_heading">Klänge</string>
++    <string name="ssx_snd_ringtone">Klingelton</string>
++    <string name="ssx_snd_notification">Benachrichtigungston</string>
++    <string name="ssx_snd_alarm">Weckerton</string>
++    <string name="ssx_snd_none">Nicht festgelegt</string>
++    <string name="ssx_snd_folders">Lege Audiodateien in die Ordner Ringtones, Notifications und Alarms des Telefonspeichers, dann erscheinen sie hier.</string>
++    <string name="ssx_snd_allow">Zugriff auf die Audiodateien erlauben</string>
++    <string name="ssx_snd_write">Erlaube der App, Systemeinstellungen zu ändern, und wähle den Klang dann erneut.</string>
++    <string name="ssx_snd_failed">Der Klang konnte nicht festgelegt werden.</string>
++    <string name="ssx_snd_ok">ok</string>
++    <string name="ssx_snd_cancel">abbrechen</string>
      <string name="ss_networks">Netze in der Nähe</string>
      <string name="ss_scanning">Suche Netze…</string>
      <string name="ss_secured">gesichert</string>
@@ -1010,14 +1398,25 @@ index 62fd833..2bbb1c5 100644
      <string name="iconpick_search">Symbole suchen</string>
      <string name="iconpick_empty">Kein Symbol passt.</string>
 diff --git a/app/src/main/res/values-es/strings.xml b/app/src/main/res/values-es/strings.xml
-index d63b5be..a2ee51e 100644
+index d63b5be..095b30c 100644
 --- a/app/src/main/res/values-es/strings.xml
 +++ b/app/src/main/res/values-es/strings.xml
-@@ -2700,6 +2700,7 @@ en primer plano %3$s · en segundo plano %4$s
+@@ -2700,6 +2700,18 @@ en primer plano %3$s · en segundo plano %4$s
      <string name="ss_datetime">fecha y hora</string>
      <string name="ss_sounds">sonidos</string>
      <string name="ss_android">Ajustes de Android</string>
 +    <string name="ss_launcher">launcher</string>
++    <string name="ssx_snd_heading">sonidos</string>
++    <string name="ssx_snd_ringtone">Tono de llamada</string>
++    <string name="ssx_snd_notification">Sonido de notificación</string>
++    <string name="ssx_snd_alarm">Sonido de alarma</string>
++    <string name="ssx_snd_none">Sin definir</string>
++    <string name="ssx_snd_folders">Pon archivos de sonido en las carpetas Ringtones, Notifications y Alarms del almacenamiento del teléfono y aparecerán aquí.</string>
++    <string name="ssx_snd_allow">Permitir el acceso a los archivos de sonido</string>
++    <string name="ssx_snd_write">Permite que la app cambie los ajustes del sistema y vuelve a elegir el sonido.</string>
++    <string name="ssx_snd_failed">No se pudo establecer el sonido.</string>
++    <string name="ssx_snd_ok">aceptar</string>
++    <string name="ssx_snd_cancel">cancelar</string>
      <string name="ss_networks">Redes cercanas</string>
      <string name="ss_scanning">Buscando redes…</string>
      <string name="ss_secured">protegida</string>
@@ -1035,14 +1434,25 @@ index abd53ca..30a7341 100644
      <string name="iconpick_search">buscar iconos</string>
      <string name="iconpick_empty">Ningún icono coincide.</string>
 diff --git a/app/src/main/res/values-fr/strings.xml b/app/src/main/res/values-fr/strings.xml
-index c5635ea..153a88a 100644
+index c5635ea..5493dcf 100644
 --- a/app/src/main/res/values-fr/strings.xml
 +++ b/app/src/main/res/values-fr/strings.xml
-@@ -2700,6 +2700,7 @@ au premier plan %3$s · en arrière-plan %4$s
+@@ -2700,6 +2700,18 @@ au premier plan %3$s · en arrière-plan %4$s
      <string name="ss_datetime">date et heure</string>
      <string name="ss_sounds">sons</string>
      <string name="ss_android">Réglages d\'Android</string>
 +    <string name="ss_launcher">launcher</string>
++    <string name="ssx_snd_heading">sons</string>
++    <string name="ssx_snd_ringtone">Sonnerie</string>
++    <string name="ssx_snd_notification">Son de notification</string>
++    <string name="ssx_snd_alarm">Son de l\'alarme</string>
++    <string name="ssx_snd_none">Non défini</string>
++    <string name="ssx_snd_folders">Mets des fichiers audio dans les dossiers Ringtones, Notifications et Alarms du stockage du téléphone et ils apparaîtront ici.</string>
++    <string name="ssx_snd_allow">Autoriser l\'accès aux fichiers audio</string>
++    <string name="ssx_snd_write">Autorise l\'appli à modifier les réglages du système, puis choisis de nouveau le son.</string>
++    <string name="ssx_snd_failed">Le son n\'a pas pu être défini.</string>
++    <string name="ssx_snd_ok">ok</string>
++    <string name="ssx_snd_cancel">annuler</string>
      <string name="ss_networks">Réseaux à proximité</string>
      <string name="ss_scanning">Recherche de réseaux…</string>
      <string name="ss_secured">sécurisé</string>
@@ -1060,14 +1470,25 @@ index f5b09ac..4d42044 100644
      <string name="iconpick_search">chercher des icônes</string>
      <string name="iconpick_empty">Aucune icône ne correspond.</string>
 diff --git a/app/src/main/res/values-it/strings.xml b/app/src/main/res/values-it/strings.xml
-index b6c88eb..1dd3bc1 100644
+index b6c88eb..a96311e 100644
 --- a/app/src/main/res/values-it/strings.xml
 +++ b/app/src/main/res/values-it/strings.xml
-@@ -2693,6 +2693,7 @@ in primo piano %3$s · in background %4$s
+@@ -2693,6 +2693,18 @@ in primo piano %3$s · in background %4$s
      <string name="ss_datetime">data e ora</string>
      <string name="ss_sounds">suoni</string>
      <string name="ss_android">Impostazioni di Android</string>
 +    <string name="ss_launcher">launcher</string>
++    <string name="ssx_snd_heading">suoni</string>
++    <string name="ssx_snd_ringtone">Suoneria</string>
++    <string name="ssx_snd_notification">Suono di notifica</string>
++    <string name="ssx_snd_alarm">Suono della sveglia</string>
++    <string name="ssx_snd_none">Non impostato</string>
++    <string name="ssx_snd_folders">Metti i file audio nelle cartelle Ringtones, Notifications e Alarms della memoria del telefono e compariranno qui.</string>
++    <string name="ssx_snd_allow">Consenti l\'accesso ai file audio</string>
++    <string name="ssx_snd_write">Consenti all\'app di modificare le impostazioni di sistema, poi scegli di nuovo il suono.</string>
++    <string name="ssx_snd_failed">Impossibile impostare il suono.</string>
++    <string name="ssx_snd_ok">ok</string>
++    <string name="ssx_snd_cancel">annulla</string>
      <string name="ss_networks">Reti vicine</string>
      <string name="ss_scanning">Cerco le reti…</string>
      <string name="ss_secured">protetta</string>
@@ -1085,14 +1506,25 @@ index 5723fd6..ac8007d 100644
      <string name="iconpick_search">cerca icone</string>
      <string name="iconpick_empty">Nessuna icona corrisponde.</string>
 diff --git a/app/src/main/res/values-pt/strings.xml b/app/src/main/res/values-pt/strings.xml
-index 0e8ea70..f39ea66 100644
+index 0e8ea70..71069dd 100644
 --- a/app/src/main/res/values-pt/strings.xml
 +++ b/app/src/main/res/values-pt/strings.xml
-@@ -2700,6 +2700,7 @@ em primeiro plano %3$s · em segundo plano %4$s
+@@ -2700,6 +2700,18 @@ em primeiro plano %3$s · em segundo plano %4$s
      <string name="ss_datetime">data e hora</string>
      <string name="ss_sounds">sons</string>
      <string name="ss_android">Configurações do Android</string>
 +    <string name="ss_launcher">launcher</string>
++    <string name="ssx_snd_heading">sons</string>
++    <string name="ssx_snd_ringtone">Toque</string>
++    <string name="ssx_snd_notification">Som de notificação</string>
++    <string name="ssx_snd_alarm">Som do alarme</string>
++    <string name="ssx_snd_none">Não definido</string>
++    <string name="ssx_snd_folders">Coloque arquivos de som nas pastas Ringtones, Notifications e Alarms do armazenamento do telefone e eles aparecem aqui.</string>
++    <string name="ssx_snd_allow">Permitir acesso aos arquivos de som</string>
++    <string name="ssx_snd_write">Permita que o app altere as configurações do sistema e escolha o som novamente.</string>
++    <string name="ssx_snd_failed">Não foi possível definir o som.</string>
++    <string name="ssx_snd_ok">ok</string>
++    <string name="ssx_snd_cancel">cancelar</string>
      <string name="ss_networks">Redes próximas</string>
      <string name="ss_scanning">A procurar redes…</string>
      <string name="ss_secured">protegida</string>
@@ -1110,24 +1542,41 @@ index 1e11c95..6007b25 100644
      <string name="iconpick_search">buscar ícones</string>
      <string name="iconpick_empty">Nenhum ícone corresponde.</string>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index c843770..e4a9012 100644
+index c843770..1d03462 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -2683,6 +2683,10 @@ in front %3$s · in the background %4$s
+@@ -412,7 +412,7 @@
+     <string name="gest_lock_service_hint">Android lets an app lock the screen or open the recent apps only through an accessibility service. This one does nothing else: it reads nothing from the screen, and the only event it asks for is which app is in front, to take away the notifications of the app you are looking at. The recent apps open at once, without the wait that the swipe of Android\'s gesture navigation can have with a launcher that is not the one of the phone.</string>
+     <string name="gest_lock_needs_service">Turn on the screen lock service in the accessibility settings first</string>
+     <string name="lock_service_label">MetroWin screen lock</string>
+-    <string name="lock_service_description">Lets the MetroWin launcher lock the screen, open the recent apps, take a screenshot, open the power menu or split the screen when you choose that for a gesture or a button. If you turn on the Action Center over other apps, it also holds a thin strip at the top edge of the screen that waits for a swipe down. It does not read or change anything on the screen. It only notices which app is in front, to take away the notifications of the app you are looking at.</string>
++    <string name="lock_service_description">Lets the MetroWin launcher lock the screen, open the recent apps, take a screenshot, open the power menu or split the screen when you choose that for a gesture or a button. If you turn on the Action Center over other apps, it also holds a thin strip at the top edge of the screen that waits for a swipe down. It does not read or change anything on the screen. It only notices which app is in front, to take away the notifications of the app you are looking at. It also sees the volume keys, only to show the Windows Phone volume panel over other apps.</string>
+ 
+     <!-- scheduled backup -->
+     <string name="backup_folder">backup folder</string>
+@@ -2683,6 +2683,18 @@ in front %3$s · in the background %4$s
      <string name="ss_datetime">date and time</string>
      <string name="ss_sounds">sounds</string>
      <string name="ss_android">Android settings</string>
 +    <string name="ss_launcher">launcher</string>
-+    <string name="miniapp_cortana">Cortana</string>
-+    <string name="cat_personalization">personalization</string>
-+    <string name="cat_personalization_desc">look, theme style, start screen and tile spacing</string>
++    <string name="ssx_snd_heading">sounds</string>
++    <string name="ssx_snd_ringtone">Ringtone</string>
++    <string name="ssx_snd_notification">Notification sound</string>
++    <string name="ssx_snd_alarm">Alarm sound</string>
++    <string name="ssx_snd_none">Not set</string>
++    <string name="ssx_snd_folders">Put sound files in the Ringtones, Notifications and Alarms folders of the phone\'s storage and they are listed here.</string>
++    <string name="ssx_snd_allow">Allow access to the sound files</string>
++    <string name="ssx_snd_write">Allow this app to change system settings, then choose the sound again.</string>
++    <string name="ssx_snd_failed">The sound could not be set.</string>
++    <string name="ssx_snd_ok">ok</string>
++    <string name="ssx_snd_cancel">cancel</string>
      <string name="ss_networks">Networks nearby</string>
      <string name="ss_scanning">Looking for networks…</string>
      <string name="ss_secured">secured</string>
-diff --git a/app/src/main/res/values/strings_iconpick.xml b/app/src/main/res/values_iconpick.xml
+diff --git a/app/src/main/res/values/strings_iconpick.xml b/app/src/main/res/values/strings_iconpick.xml
 index 103bef2..9a331ef 100644
---- a/app/src/main/res/values_iconpick.xml
-+++ b/app/src/main/res/values_iconpick.xml
+--- a/app/src/main/res/values/strings_iconpick.xml
++++ b/app/src/main/res/values/strings_iconpick.xml
 @@ -9,6 +9,8 @@
      <string name="iconpick_clear_selection">Clear the selection</string>
      <string name="iconpick_reset_default">Use the default</string>
@@ -1137,11 +1586,45 @@ index 103bef2..9a331ef 100644
      <string name="iconpick_whole_pack">Everything from this pack</string>
      <string name="iconpick_search">search icons</string>
      <string name="iconpick_empty">No icon matches.</string>
+diff --git a/app/src/main/res/xml/lock_accessibility_service.xml b/app/src/main/res/xml/lock_accessibility_service.xml
+index 54865ab..390b317 100644
+--- a/app/src/main/res/xml/lock_accessibility_service.xml
++++ b/app/src/main/res/xml/lock_accessibility_service.xml
+@@ -3,10 +3,13 @@
+     The service reads nothing from the screen: it asks for no window content. It asks to be told of swipes on the fingerprint sensor (never of a fingerprint), which the user can have open the Action Center. It asks for one kind of event, a window that changes,
+     only to know which app is in front: the notifications of the app you are looking at are taken away (see NotificationHub). It exists
+     because Android lets a service, and nothing else, lock the screen (GLOBAL_ACTION_LOCK_SCREEN) and open the recent apps.
++    It also asks to see the volume keys (and uses no other key) so the panel of Windows Phone can move the volume over the other apps.
+ -->
+ <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+     android:accessibilityEventTypes="typeWindowStateChanged"
+     android:accessibilityFeedbackType="feedbackGeneric"
++    android:accessibilityFlags="flagRequestFilterKeyEvents"
++    android:canRequestFilterKeyEvents="true"
+     android:canRetrieveWindowContent="false"
+     android:canRequestFingerprintGestures="true"
+     android:description="@string/lock_service_description"
+diff --git a/app/src/test/java/com/metrowin/launcher/AppFilterTest.kt b/app/src/test/java/com/metrowin/launcher/AppFilterTest.kt
+index b7721b3..688be42 100644
+--- a/app/src/test/java/com/metrowin/launcher/AppFilterTest.kt
++++ b/app/src/test/java/com/metrowin/launcher/AppFilterTest.kt
+@@ -38,9 +38,9 @@ class AppFilterTest {
+     }
+ 
+     @Test
+-    fun theSettingsOfTheLauncherCannotBeHidden() {
++    fun theSettingsOfTheLauncherCanBeHidden() {
+         val own = AppItem(AppRepository.SETTINGS_ID, "settings", Launch.Internal("settings"))
+-        assertFalse(AppFilter.canHide(own))
++        assertTrue("the settings of the launcher can go: the page of the phone's settings takes their place", AppFilter.canHide(own))
+         assertTrue(AppFilter.canHide(app("a")))
+         assertFalse("a shortcut is not in the list to begin with", AppFilter.canHide(app("s", pinOnly = true)))
+     }
 diff --git a/app/src/test/java/com/metrowin/launcher/NavModelTest.kt b/app/src/test/java/com/metrowin/launcher/NavModelTest.kt
-index bd82a60..2885235 100644
+index b525e5e..3633ecb 100644
 --- a/app/src/test/java/com/metrowin/launcher/NavModelTest.kt
 +++ b/app/src/test/java/com/metrowin/launcher/NavModelTest.kt
-@@ -156,6 +156,7 @@ class NavModelTest {
+@@ -209,6 +209,7 @@ class NavModelTest {
                      is NavGlyphs.Box -> listOf(it.left, it.right, it.top, it.bottom)
                      is NavGlyphs.Round -> listOf(it.cx - it.radius, it.cx + it.radius, it.cy - it.radius, it.cy + it.radius)
                      is NavGlyphs.Path -> it.points.flatMap { p -> listOf(p.first, p.second) }
@@ -1150,7 +1633,7 @@ index bd82a60..2885235 100644
              }
              // The lens of search reaches a little beyond (as it always did): 1.06.
 diff --git a/logic/src/main/kotlin/com/metrowin/launcher/data/NavGlyphs.kt b/logic/src/main/kotlin/com/metrowin/launcher/data/NavGlyphs.kt
-index 9d52061..851400d 100644
+index eb43082..804f0d0 100644
 --- a/logic/src/main/kotlin/com/metrowin/launcher/data/NavGlyphs.kt
 +++ b/logic/src/main/kotlin/com/metrowin/launcher/data/NavGlyphs.kt
 @@ -10,21 +10,20 @@ object NavGlyphs {
@@ -1169,7 +1652,7 @@ index 9d52061..851400d 100644
 -        NavButtons.Kind.Start -> buildList {
 -            for (row in 0..1) for (col in 0..1) {
 -                val left = -1f + col * (PANE + GAP)
--                val top = -1f + row * (PENN + GAP)
+-                val top = -1f + row * (PANE + GAP)
 -                add(Box(left, top, left + PANE, top + PANE, filled = true))
 -            }
 -        }
@@ -1184,4 +1667,4 @@ index 9d52061..851400d 100644
 +        NavButtons.Kind.Search -> listOf(Round(0.25f, -0.25f, 0.8f), Line(-0.35f, 0.35f, -1f, 1f))
          NavButtons.Kind.Recents -> listOf(Box(-0.45f, -0.95f, 0.95f, 0.4f, false), Box(-0.95f, -0.4f, 0.45f, 0.95f, false))
          NavButtons.Kind.Notifications -> listOf(Box(-1f, -0.9f, 1f, 0.9f, false), Line(-0.55f, -0.3f, 0.55f, -0.3f), Line(-0.55f, 0.3f, 0.2f, 0.3f))
-         NavButtons.Kind.Lock -> listOf(Box(-0.7f, -0.1f, 0.7f, 0.95f, false), Path(listOf(-0.4f to -0.1f, -0.4f to -0.55f, -0.2f to -0.95f, 0.2f to -0.95f, 0.4f to -0.55f, 0.4f to -0.1f)))
+         NavButtons.Kind.ActionCenter -> listOf(Box(-1f, -0.9f, 1f, 0.9f, false), Box(-0.6f, -0.45f, -0.1f, 0.05f, true), Box(0.1f, -0.45f, 0.6f, 0.05f, true), Box(-0.6f, 0.2f, -0.1f, 0.6f, true), Box(0.1f, 0.2f, 0.6f, 0.6f, true))
