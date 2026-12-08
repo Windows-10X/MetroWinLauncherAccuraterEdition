@@ -939,7 +939,7 @@ index 667b882..ba5ad0a 100644
   * The banner of a cable just plugged in: a flat panel that slides in from the top with the bolt, the percentage and what the phone
   * is doing, a bar that fills to the charge, then goes by itself. [topInset] as in `ToastBanner`. With reduced motion it only fades.
 diff --git a/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt b/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
-index 85ae416..b665aae 100644
+index 85ae416..e363d32 100644
 --- a/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
 +++ b/app/src/main/java/com/metrowin/launcher/ui/components/MetroStatusBar.kt
 @@ -68,6 +68,8 @@ import androidx.compose.ui.graphics.Color
@@ -1094,7 +1094,7 @@ index 85ae416..b665aae 100644
 +        val stroke = 1.5.dp.toPx()
 +        val centre = Offset(size.width - 1.5.dp.toPx(), size.height - 1.5.dp.toPx())
 +        fun tone(lit: Boolean) = if (lit) color else color.copy(alpha = 0.3f)
-+        drawCircle(tone(level >= 1), radius = 1.5.dp.toPx(), center = centre)
++        drawCircle(tone(level >= 1), radius = 0.9.dp.toPx(), center = centre)
 +        for ((i, radius) in listOf(4.2.dp, 7.dp, 9.8.dp).withIndex()) {
 +            val r = radius.toPx()
 +            drawArc(
